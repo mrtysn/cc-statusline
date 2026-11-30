@@ -7001,13 +7001,139 @@ struct OrderHold {
     }
 }
 
+/// The list's search: every word must appear somewhere in a session's row, case and accents
+/// ignored. `column:word` looks in one column (`model:fable`, `state:working`, `branch:main`),
+/// `-word` keeps only rows without it, and quotes hold a phrase together (`doing:"unit runs"`).
+struct SessionSearch: Equatable {
+    struct Term: Equatable {
+        var column: String?
+        var word: String
+        var negated: Bool
+    }
+
+    let terms: [Term]
+
+    /// The names a `column:` prefix may use, each to the field it reads. A prefix not here is part of the word.
+    static let columns: [String: String] = [
+        "seen": "age", "age": "age", "last": "age",
+        "dir": "cwd", "directory": "cwd", "cwd": "cwd", "folder": "cwd", "repo": "cwd", "path": "cwd",
+        "doing": "topic", "topic": "topic", "name": "topic", "title": "topic",
+        "state": "state", "status": "state",
+        "cache": "cache",
+        "model": "model",
+        "effort": "effort",
+        "context": "context", "ctx": "context",
+        "sound": "sound",
+        "tokens": "tokens", "tok": "tokens",
+        "memory": "memory", "mem": "memory",
+        "cpu": "cpu",
+        "launched": "started", "started": "started", "version": "started", "ver": "started",
+        "branch": "git", "git": "git",
+        "tag": "tag", "tags": "tag",
+        "id": "id", "session": "id",
+    ]
+
+    init(_ query: String) {
+        var tokens: [String] = []
+        var current = ""
+        var quoted = false
+        for ch in query {
+            if ch == "\"" { quoted.toggle(); continue }
+            if ch.isWhitespace, !quoted {
+                if !current.isEmpty { tokens.append(current) }
+                current = ""
+            } else {
+                current.append(ch)
+            }
+        }
+        if !current.isEmpty { tokens.append(current) }
+        terms = tokens.compactMap { token in
+            var word = Substring(token)
+            let negated = word.count > 1 && word.hasPrefix("-")
+            if negated { word = word.dropFirst() }
+            var column: String?
+            if let colon = word.firstIndex(of: ":"), let key = Self.columns[word[..<colon].lowercased()] {
+                column = key
+                word = word[word.index(after: colon)...]
+            }
+            return word.isEmpty ? nil : Term(column: column, word: String(word), negated: negated)
+        }
+    }
+
+    var isEmpty: Bool { terms.isEmpty }
+
+    /// `fields` holds each column's text by key, as the row shows it.
+    func matches(_ fields: [String: String]) -> Bool {
+        terms.allSatisfy { term in
+            let found = (term.column.map { [fields[$0] ?? ""] } ?? Array(fields.values)).contains {
+                $0.range(of: term.word, options: [.caseInsensitive, .diacriticInsensitive]) != nil
+            }
+            return found != term.negated
+        }
+    }
+}
+
+/// The sessions table, telling the window before it reloads.
+final class ReloadingTable: NSTableView {
+    var willReload: (() -> Void)?
+
+    override func reloadData() {
+        willReload?()
+        super.reloadData()
+    }
+
+    override func reloadData(forRowIndexes rowIndexes: IndexSet, columnIndexes: IndexSet) {
+        willReload?()
+        super.reloadData(forRowIndexes: rowIndexes, columnIndexes: columnIndexes)
+    }
+}
+
+/// The tool row's search cell: one view kept for the window's life, so the table re-placing it on a
+/// reload does not end the typing. It takes the keyboard back when it lands again within a moment.
+final class SearchCell: NSView {
+    let content: NSView
+    let field: NSSearchField
+    private var editing: (range: NSRange, at: Date)?
+
+    init(_ content: NSView, field: NSSearchField) {
+        self.content = content
+        self.field = field
+        super.init(frame: .zero)
+        content.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(content)
+        NSLayoutConstraint.activate([
+            content.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 4),
+            content.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -4),
+            content.centerYAnchor.constraint(equalTo: centerYAnchor),
+        ])
+    }
+
+    required init?(coder: NSCoder) { fatalError("SearchCell is built in code") }
+
+    /// Called before the table reloads: by the time the cell hears it is leaving the window, the
+    /// window has already taken the keyboard back.
+    func holdFocus() {
+        if let editor = field.currentEditor() { editing = (editor.selectedRange, Date()) }
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        guard let window, let kept = editing else { return }
+        editing = nil
+        guard field.currentEditor() == nil, Date().timeIntervalSince(kept.at) < 0.3 else { return }
+        window.makeFirstResponder(field)
+        let length = (field.stringValue as NSString).length
+        field.currentEditor()?.selectedRange = NSRange(location: min(kept.range.location, length), length: 0)
+    }
+}
+
 final class SessionsWindow: NSWindowController, NSTableViewDataSource, NSTableViewDelegate, NSMenuItemValidation,
-    NSMenuDelegate, NSTextFieldDelegate
+    NSMenuDelegate, NSTextFieldDelegate, NSSearchFieldDelegate
 {
     private let statusLabel = StatusLabel()
     private let quotaBar = NSStackView()
     private let gridScroll = NSScrollView()
-    private let table = NSTableView()
+    private let table = ReloadingTable()
 
     private var rows: [(session: Session, past: Bool)] = []
     /// Memory and CPU per Claude Code pid, from the latest reading.
@@ -7080,6 +7206,36 @@ final class SessionsWindow: NSWindowController, NSTableViewDataSource, NSTableVi
     private let messageField = NSTextField()
     private let sendButton = NSButton(title: "Send", target: nil, action: nil)
     private let filterPopup = NSPopUpButton(frame: .zero, pullsDown: false)
+    /// The search in the tool's row, with the counts after it; ⌘F puts the keyboard in it.
+    private let searchField = NSSearchField()
+    private let countsLabel = NSTextField(labelWithString: "")
+    private lazy var searchCell: SearchCell = {
+        table.willReload = { [weak self] in self?.searchCell.holdFocus() }
+        searchField.controlSize = .small
+        searchField.font = NSFont.systemFont(ofSize: 11)
+        searchField.placeholderString = "Search  \u{2318}F"
+        searchField.sendsSearchStringImmediately = true
+        searchField.sendsWholeSearchString = false
+        searchField.target = self
+        searchField.action = #selector(searchChanged)
+        searchField.delegate = self
+        searchField.toolTip = [
+            "Every word must appear in the row; case and accents are ignored.",
+            "column:word looks in one column: dir:, doing:, state:, model:, effort:, branch:, tag:, id:, cache:, cpu:, launched:",
+            "-word hides the rows that have it; \"two words\" keeps a phrase together.",
+            "Esc clears; Esc again or \u{2193} goes back to the list.",
+        ].joined(separator: "\n")
+        searchField.translatesAutoresizingMaskIntoConstraints = false
+        searchField.widthAnchor.constraint(equalToConstant: 130).isActive = true
+        countsLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .regular)
+        countsLabel.lineBreakMode = .byTruncatingTail
+        countsLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        let stack = NSStackView(views: [searchField, countsLabel])
+        stack.orientation = .horizontal
+        stack.spacing = 8
+        return SearchCell(stack, field: searchField)
+    }()
+    private var search = SessionSearch("")
     /// Every session in the last snapshot; `rows` is what the filter lets through.
     private var allRows: [(session: Session, past: Bool)] = []
     private var watcher: DispatchSourceFileSystemObject?
@@ -7650,12 +7806,57 @@ final class SessionsWindow: NSWindowController, NSTableViewDataSource, NSTableVi
         }
     }
 
+    /// Whether a session gets through the tag filter and the search.
+    private func passes(_ entry: (session: Session, past: Bool)) -> Bool {
+        let s = entry.session.summary
+        guard tagStore.matches(tagFilter, s.session_id, s.project_dir) else { return false }
+        return search.isEmpty || search.matches(searchFields(entry.session, past: entry.past))
+    }
+
+    /// What the empty list says when the filters leave nothing.
+    private var emptyWords: String {
+        if allRows.isEmpty { return "No session has drawn a status line yet." }
+        let query = searchField.stringValue.trimmingCharacters(in: .whitespaces)
+        if search.isEmpty { return "No session has \(filterWords)." }
+        return tagFilter == nil ? "No session matches \u{201C}\(query)\u{201D}." : "No session with \(filterWords) matches \u{201C}\(query)\u{201D}."
+    }
+
+    @objc private func searchChanged() {
+        let next = SessionSearch(searchField.stringValue)
+        guard next != search else { return }
+        search = next
+        applyFilter()
+        table.reloadData(forRowIndexes: IndexSet(integer: 0), columnIndexes: IndexSet(table.tableColumns.indices))
+    }
+
+    /// The search as if typed, for the window's picture.
+    func typeSearch(_ query: String) {
+        searchField.stringValue = query
+        searchChanged()
+    }
+
+    /// ⌘F: the keyboard to the search, its text selected to type over.
+    @objc func focusSearch() {
+        table.scrollRowToVisible(0)
+        window?.makeFirstResponder(searchField)
+        searchField.currentEditor()?.selectAll(nil)
+    }
+
+    /// Esc in the search clears it, and on an empty search hands the keyboard back to the list.
+    private func clearSearch() {
+        if searchField.stringValue.isEmpty {
+            focusTable()
+            return
+        }
+        searchField.stringValue = ""
+        searchChanged()
+    }
+
     /// Rows from the last snapshot through the tag filter, sorted and drawn.
     private func applyFilter() {
         let keep = keptSelection
-        rows = allRows.filter { tagStore.matches(tagFilter, $0.session.summary.session_id, $0.session.summary.project_dir) }
-        emptyLabel.stringValue = allRows.isEmpty
-            ? "No session has drawn a status line yet." : "No session has \(filterWords)."
+        rows = allRows.filter(passes)
+        emptyLabel.stringValue = emptyWords
         emptyLabel.isHidden = !rows.isEmpty
         sortRows()
         refreshTable(full: true)
@@ -7664,6 +7865,7 @@ final class SessionsWindow: NSWindowController, NSTableViewDataSource, NSTableVi
 
     /// After a tag changes: the popup lists it, and the rows show it.
     private func tagsChanged() {
+        finishedSearchText = [:]
         drawFilterPopup()
         drawTagPick()
         applyFilter()
@@ -7714,6 +7916,14 @@ final class SessionsWindow: NSWindowController, NSTableViewDataSource, NSTableVi
             for row in 0..<table.numberOfRows { for col in table.tableColumns.indices { _ = table.view(atColumn: col, row: row, makeIfNecessary: true) } }
         }
         let sorted = ms { sortRows() }
+        // A keystroke in the search, then clearing it.
+        searchField.stringValue = "fixture 1"
+        let searched = ms { searchChanged() }
+        searchField.stringValue = "fixture 12"
+        let typed = ms { searchChanged() }
+        let matched = rows.count
+        searchField.stringValue = ""
+        searchChanged()
         // A flick through the whole list, fifteen rows a frame.
         refreshTable(full: true)
         table.scroll(NSPoint.zero)
@@ -7729,7 +7939,7 @@ final class SessionsWindow: NSWindowController, NSTableViewDataSource, NSTableVi
                 frames += 1
             }
         }
-        return "bench: \(rows.count) rows: refresh unchanged \(same)ms, full \(full)ms, every cell \(cells)ms, sort \(sorted)ms, "
+        return "bench: \(rows.count) rows: refresh unchanged \(same)ms, full \(full)ms, every cell \(cells)ms, sort \(sorted)ms, search first \(searched)ms, next key \(typed)ms (\(matched) match), "
             + "scroll \(scroll)ms over \(frames) frames (\(frames > 0 ? scroll * 1000 / frames : 0)us a frame)"
     }
 
@@ -7909,6 +8119,51 @@ final class SessionsWindow: NSWindowController, NSTableViewDataSource, NSTableVi
         choose(nil)
         if rows.count != total { problems.append("All sessions shows \(rows.count), want \(total)") }
 
+        // Search: words anywhere in the row, column:word in one column, -word for rows without it.
+        let parsed = SessionSearch("Model:fable -doing:\"unit runs\" nope:x -")
+        let wantTerms = [
+            SessionSearch.Term(column: "model", word: "fable", negated: false),
+            SessionSearch.Term(column: "topic", word: "unit runs", negated: true),
+            SessionSearch.Term(column: nil, word: "nope:x", negated: false),
+            SessionSearch.Term(column: nil, word: "-", negated: false),
+        ]
+        if parsed.terms != wantTerms { problems.append("the search reads \(parsed.terms), want \(wantTerms)") }
+        if !SessionSearch("  ").isEmpty || !SessionSearch("model:").isEmpty { problems.append("a blank search or a bare column: filters") }
+        func searching(_ query: String) -> [String] {
+            searchField.stringValue = query
+            searchChanged()
+            return rows.compactMap { $0.session.summary.session_id }
+        }
+        for (query, want) in [
+            ("fixture/three", ["fixture-c"]), ("dir:three", ["fixture-c"]), ("id:FIXTURE-B", ["fixture-b"]),
+            ("doing:\"second fixture\"", ["fixture-b"]), ("named fixture", ["fixture-a"]), ("model:opus effort:high -dir:fixture/", ["fixture-b"]),
+            ("model:fixture", []), ("context:12% dir:one", ["fixture-a"]),
+        ] {
+            let got = searching(query)
+            if Set(got) != Set(want) { problems.append("searching \(query) keeps \(got), want \(want)") }
+        }
+        _ = searching("zzz-nothing")
+        if emptyLabel.isHidden || emptyLabel.stringValue != "No session matches \u{201C}zzz-nothing\u{201D}." {
+            problems.append("an empty search shows \"\(emptyLabel.stringValue)\"")
+        }
+        _ = drawSearchCell()
+        if countsLabel.stringValue != "0 of \(total) match" { problems.append("the counts under a search read \"\(countsLabel.stringValue)\"") }
+        // Typing survives the table redrawing the row the search sits in.
+        _ = searching("fixture")
+        table.layoutSubtreeIfNeeded()
+        window.makeFirstResponder(searchField)
+        if searchField.currentEditor() == nil { problems.append("the search does not take the keyboard") }
+        refreshTable(full: true)
+        table.reloadData(forRowIndexes: IndexSet(integer: 0), columnIndexes: IndexSet(table.tableColumns.indices))
+        table.layoutSubtreeIfNeeded()
+        if searchField.currentEditor() == nil { problems.append("a table reload takes the keyboard from the search") }
+        clearSearch()
+        if rows.count != total || !searchField.stringValue.isEmpty { problems.append("Esc leaves the search at \"\(searchField.stringValue)\" with \(rows.count) rows") }
+        clearSearch()
+        if window.firstResponder !== table { problems.append("Esc on an empty search does not hand the keyboard to the list") }
+        _ = drawSearchCell()
+        if countsLabel.stringValue != counts { problems.append("the counts after a search read \"\(countsLabel.stringValue)\", want \"\(counts)\"") }
+
         // Empty snapshot: the label says no session has drawn a status line yet.
         apply(Snapshot(live: [], history: [], fable: nil, weekly: nil, usage: nil, health: nil), loads: [:], reused: [], cost: nil, footprint: 0)
         if emptyLabel.isHidden || emptyLabel.stringValue != "No session has drawn a status line yet." {
@@ -8077,7 +8332,11 @@ final class SessionsWindow: NSWindowController, NSTableViewDataSource, NSTableVi
             if !fresh.isEmpty { pollDetachedPanes() }
         }
         allRows = live.map { ($0, false) } + past.map { ($0, true) }
-        rows = allRows.filter { tagStore.matches(tagFilter, $0.session.summary.session_id, $0.session.summary.project_dir) }
+        if finishedSearchText.count > past.count {
+            let kept = Set(past.compactMap(\.summary.session_id))
+            finishedSearchText = finishedSearchText.filter { kept.contains($0.key) }
+        }
+        rows = allRows.filter(passes)
         // A tick goes with its session when it ends.
         picked.formIntersection(live.compactMap { $0.summary.session_id })
         if selecting { drawPickCount() }
@@ -8087,8 +8346,7 @@ final class SessionsWindow: NSWindowController, NSTableViewDataSource, NSTableVi
         if healthWindow?.window?.isVisible == true { healthWindow?.update(healthIssues) }
         latest.refreshIfDue()
         if noteToken == nil { statusLabel.stringValue = "" }
-        emptyLabel.stringValue = allRows.isEmpty
-            ? "No session has drawn a status line yet." : "No session has \(filterWords)."
+        emptyLabel.stringValue = emptyWords
         emptyLabel.isHidden = !rows.isEmpty
         drawQuotaBar(snapshot)
         fitMinimumWidth()
@@ -8123,6 +8381,28 @@ final class SessionsWindow: NSWindowController, NSTableViewDataSource, NSTableVi
     /// Outside formats that stopped matching; the row turns red and says which.
     private var healthIssues: [HealthIssue] = []
 
+    /// The search, then the counts it narrows, or what broke when a format stopped matching.
+    private func drawSearchCell() -> NSView {
+        countsLabel.gestureRecognizers.forEach(countsLabel.removeGestureRecognizer)
+        countsLabel.toolTip = nil
+        if let first = healthIssues.first {
+            // Loud on purpose: a format changed and something reads wrong.
+            countsLabel.stringValue = "⚠ " + first.problem + (healthIssues.count > 1 ? " (+\(healthIssues.count - 1) more)" : "")
+            countsLabel.textColor = Palette.red
+            countsLabel.addGestureRecognizer(NSClickGestureRecognizer(target: self, action: #selector(openFormatProblems)))
+            countsLabel.toolTip = healthIssues.map { issue in
+                let since = clock(issue.first_seen)
+                return "\(issue.problem) — since \(since)"
+                    + (issue.version.map { ", Claude Code \($0)" } ?? "") + ", seen \(issue.count)×"
+            }.joined(separator: "\n") + "\nClick for details; cleared once it works again."
+        } else {
+            countsLabel.stringValue = search.isEmpty ? counts : "\(rows.count) of \(allRows.count) match"
+            countsLabel.textColor = search.isEmpty ? Palette.dim : Palette.yellow
+        }
+        searchCell.setAccessibilityLabel("Search sessions, " + countsLabel.stringValue)
+        return searchCell
+    }
+
     private func toolCell(_ key: String) -> NSView? {
         let text: String
         var colour = Palette.dim
@@ -8134,14 +8414,7 @@ final class SessionsWindow: NSWindowController, NSTableViewDataSource, NSTableVi
         case "cwd":
             text = "this tool"
         case "topic":
-            if let first = healthIssues.first {
-                // Loud on purpose: a format changed and something reads wrong.
-                text = "cc-statusline · ⚠ " + first.problem
-                    + (healthIssues.count > 1 ? " (+\(healthIssues.count - 1) more)" : "")
-                colour = Palette.red
-            } else {
-                text = "cc-statusline · " + counts
-            }
+            return drawSearchCell()
         case "started":
             // Every session's version is held against this one.
             text = "v" + (latest.version ?? "—") + " latest"
@@ -8160,14 +8433,7 @@ final class SessionsWindow: NSWindowController, NSTableViewDataSource, NSTableVi
         field.alignment = key == "memory" || key == "cpu" ? .right : .left
         field.lineBreakMode = .byTruncatingTail
         let cell = CentredCell(field)
-        if key == "topic", !healthIssues.isEmpty {
-            cell.addGestureRecognizer(NSClickGestureRecognizer(target: self, action: #selector(openFormatProblems)))
-            cell.toolTip = healthIssues.map { issue in
-                let since = clock(issue.first_seen)
-                return "\(issue.problem) — since \(since)"
-                    + (issue.version.map { ", Claude Code \($0)" } ?? "") + ", seen \(issue.count)×"
-            }.joined(separator: "\n") + "\nClick for details; cleared once it works again."
-        } else if key == "cpu", let cpu = toolCost.cpu {
+        if key == "cpu", let cpu = toolCost.cpu {
             // The split, for when the total is worth looking into.
             cell.toolTip = String(format: "Status line redraws %.1f%%, app and its snapshots %.1f%%", cpu.redraws, cpu.app)
         } else if key == "cpu" {
@@ -8680,6 +8946,11 @@ final class SessionsWindow: NSWindowController, NSTableViewDataSource, NSTableVi
     }
 
     @objc func copySelectedSessionId() {
+        // In the search or the message, ⌘C copies the text chosen there.
+        if let editor = window?.firstResponder as? NSTextView, editor.isFieldEditor {
+            editor.copy(nil)
+            return
+        }
         guard let id = selected?.session.summary.session_id else { return }
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(id, forType: .string)
@@ -9551,7 +9822,7 @@ final class SessionsWindow: NSWindowController, NSTableViewDataSource, NSTableVi
 
     /// Esc anywhere in the window leaves Select mode.
     override func cancelOperation(_ sender: Any?) {
-        if selecting { toggleSelectMode() }
+        if selecting { toggleSelectMode() } else if !searchField.stringValue.isEmpty { clearSearch() }
     }
 
     /// Why a session cannot be sent a message, or nil when it can. The message
@@ -9640,10 +9911,27 @@ final class SessionsWindow: NSWindowController, NSTableViewDataSource, NSTableVi
         }
     }
 
-    func controlTextDidChange(_ notification: Notification) { drawPickCount() }
+    func controlTextDidChange(_ notification: Notification) {
+        if (notification.object as? NSControl) === searchField { return }
+        drawPickCount()
+    }
 
     /// In the message: Return sends, ⌥Return breaks the line, esc leaves Select mode.
     func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
+        if control == searchField {
+            switch selector {
+            case #selector(NSResponder.cancelOperation(_:)):
+                clearSearch()
+                return true
+            case #selector(NSResponder.moveDown(_:)), #selector(NSResponder.insertNewline(_:)):
+                // To the list, on the first match.
+                focusTable()
+                if !rows.isEmpty, table.selectedRowIndexes.isEmpty { table.selectRowIndexes(IndexSet(integer: 1), byExtendingSelection: false) }
+                return true
+            default:
+                return false
+            }
+        }
         guard control == messageField else { return false }
         switch selector {
         case #selector(NSResponder.insertNewline(_:)):
@@ -9746,6 +10034,43 @@ final class SessionsWindow: NSWindowController, NSTableViewDataSource, NSTableVi
         // centred across it.
         let drop = (isBoundary(row) ? SessionRowView.boundaryPadding / 2 : 0)
             + (startsAgentGroup(row) ? SessionRowView.headingPadding / 2 : 0)
+        return content(key, session: session, past: past, drop: drop)
+    }
+
+    /// The text a search reads for one session: each column as its cells show it, the context as
+    /// its percentage, the tags by name, the whole session id and the whole folder.
+    private func searchFields(_ session: Session, past: Bool) -> [String: String] {
+        let s = session.summary
+        // A finished session's text changes only with the clock, so it is kept for five minutes,
+        // and a keystroke reads the kept copies instead of rebuilding hundreds of rows.
+        let now = Date()
+        if past, let id = s.session_id, let kept = finishedSearchText[id], kept.updated == session.updated_at,
+            now.timeIntervalSince(kept.built) < 300 {
+            return kept.fields
+        }
+        let fields = buildSearchFields(session, past: past)
+        if past, let id = s.session_id { finishedSearchText[id] = (session.updated_at, now, fields) }
+        return fields
+    }
+
+    /// Each finished session's search text, as `searchFields` built it.
+    private var finishedSearchText: [String: (updated: Double, built: Date, fields: [String: String])] = [:]
+
+    private func buildSearchFields(_ session: Session, past: Bool) -> [String: String] {
+        let s = session.summary
+        var fields: [String: String] = [:]
+        for key in columns.map(\.key) where !["dots", "heat", "context"].contains(key) {
+            fields[key] = content(key, session: session, past: past, drop: 0).text.string
+        }
+        fields["cwd", default: ""] += "\n" + (s.project_dir ?? "") + "\n" + (s.cwd ?? "")
+        if let p = s.context ?? s.context_estimate { fields["context"] = "\(Int(p.rounded()))%" }
+        let marks = tagStore.marks(s.session_id, s.project_dir)
+        fields["tag"] = (marks.tags.map(\.name) + marks.dots.map(\.name)).joined(separator: "\n")
+        fields["id"] = s.session_id ?? ""
+        return fields
+    }
+
+    private func content(_ key: String, session: Session, past: Bool, drop: CGFloat) -> CellContent {
         let s = session.summary
         let seg = session.segments
 
@@ -10962,6 +11287,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let content = controller?.window?.contentView
         {
             if let message = ProcessInfo.processInfo.environment["CC_SESSIONS_WINDOW_NOTE"] { controller?.note(message, seconds: 60) }
+            // CC_SESSIONS_WINDOW_SEARCH=<query> draws it with that search typed in the tool row.
+            if let query = ProcessInfo.processInfo.environment["CC_SESSIONS_WINDOW_SEARCH"] { controller?.typeSearch(query) }
             // Laid out first: without a pass the picture shows controls where the window never draws them.
             content.layoutSubtreeIfNeeded()
             if let rep = content.bitmapImageRepForCachingDisplay(in: content.bounds) {
@@ -11127,6 +11454,10 @@ func buildMenu() {
     let editItem = NSMenuItem()
     let editMenu = NSMenu(title: "Edit")
     editMenu.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+    // ⌘C is Copy Session ID, which copies the text instead while the search or the message has the keyboard.
+    editMenu.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+    editMenu.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+    editMenu.addItem(withTitle: "Find Sessions", action: #selector(SessionsWindow.focusSearch), keyEquivalent: "f")
     editItem.submenu = editMenu
     main.addItem(editItem)
 
