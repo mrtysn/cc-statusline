@@ -3747,6 +3747,14 @@ func typeInTmuxPane(_ paneNumber: String, _ command: String) -> Bool {
     return entered
 }
 
+/// A run's closing `result` event in a few words: Claude Code's error or the model's last reply,
+/// on one line.
+func relayEnding(_ event: [String: Any]) -> String {
+    let said = (event["result"] as? String) ?? (event["subtype"] as? String) ?? ""
+    let line = said.split(whereSeparator: \.isNewline).first.map(String.init) ?? "no reply"
+    return String(((event["is_error"] as? Bool == true ? "claude failed: " : "the relay replied: ") + line).prefix(80))
+}
+
 /// Sends one message to several sessions by name, through a headless Haiku
 /// session that calls SendMessage: Claude Code's own channel between sessions,
 /// so nothing is typed into a terminal and a session busy or at a prompt gets it
@@ -3773,7 +3781,9 @@ func relayMessage(_ text: String, to names: [String], as relayName: String = "cc
     let settings: [String: Any] = ["hooks": ["PreToolUse": [["matcher": "*", "hooks": [["type": "command", "command": hook]]]]]]
     guard let settingsJSON = (try? JSONSerialization.data(withJSONObject: settings)).flatMap({ String(data: $0, encoding: .utf8) })
     else { return outcome }
-    // A name the model skipped gets one more run.
+    // A name the model skipped gets one more run. `ended` is how the last run finished, which is
+    // the only account there is of a name that never got a SendMessage answer.
+    var ended = ""
     for _ in 0..<2 {
         let pending = names.filter { outcome[$0] == "not sent" }
         guard !pending.isEmpty else { break }
@@ -3807,8 +3817,10 @@ func relayMessage(_ text: String, to names: [String], as relayName: String = "cc
         // The stream's SendMessage calls, by id, and what each one returned.
         var callTo: [String: String] = [:]
         for line in String(decoding: data, as: UTF8.self).split(separator: "\n") {
-            guard let event = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any],
-                  let blocks = (event["message"] as? [String: Any])?["content"] as? [[String: Any]] else { continue }
+            guard let event = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any]
+            else { continue }
+            if event["type"] as? String == "result" { ended = relayEnding(event) }
+            guard let blocks = (event["message"] as? [String: Any])?["content"] as? [[String: Any]] else { continue }
             for block in blocks {
                 if block["type"] as? String == "tool_use", block["name"] as? String == "SendMessage",
                    let id = block["id"] as? String, let to = (block["input"] as? [String: Any])?["to"] as? String {
@@ -3828,9 +3840,12 @@ func relayMessage(_ text: String, to names: [String], as relayName: String = "cc
                 }
             }
         }
-        if task.terminationReason == .uncaughtSignal { log("relay: timed out after 120 s") }
+        if task.terminationReason == .uncaughtSignal { ended = "timed out after 120 s" }
+        else if ended.isEmpty { ended = "claude exited \(task.terminationStatus) without a result" }
     }
+    outcome = outcome.mapValues { $0 == "not sent" && !ended.isEmpty ? "not sent: \(ended)" : $0 }
     log("relay: \(names.count) names, \(outcome.values.filter { $0 == nil }.count) delivered")
+    for why in Set(outcome.values.compactMap { $0 }) { log("relay: \(why)") }
     return outcome
 }
 
