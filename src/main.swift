@@ -3794,7 +3794,9 @@ func relayMessage(_ text: String, to names: [String], as relayName: String = "cc
         let task = scriptProcess(URL(fileURLWithPath: "/usr/bin/env"), [
             "claude", "-p", "--model", "haiku", "--name", relayName,
             "--setting-sources", "project", "--settings", settingsJSON,
-            "--allowedTools", "SendMessage", "--no-session-persistence",
+            // SendMessage alone, so it is loaded from the start: left to be looked up, the lookup
+            // is a tool call the hook refuses, and nothing is sent.
+            "--tools", "SendMessage", "--allowedTools", "SendMessage", "--no-session-persistence",
             "--output-format", "stream-json", "--verbose",
         ])
         task.currentDirectoryURL = dir
