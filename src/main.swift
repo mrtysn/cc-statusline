@@ -7192,6 +7192,7 @@ final class SessionsWindow: NSWindowController, NSTableViewDataSource, NSTableVi
     private var listShortcutWindow: ShortcutWindow?
     private var usageWindow: UsageWindow?
     private var healthWindow: HealthWindow?
+    private var durationsWindow: DurationsWindow?
     private var leaderboardWindow: LeaderboardWindow?
     /// The info icon beside the quotas that opens the Usage window.
     private let usageButton = NSButton(title: "", target: nil, action: nil)
@@ -7697,6 +7698,15 @@ final class SessionsWindow: NSWindowController, NSTableViewDataSource, NSTableVi
         }
         healthWindow?.update(healthIssues)
         healthWindow?.show()
+    }
+
+    /// Session ▸ Agent Durations…: running units against their forecasts, and the repos that have units.
+    @objc func openDurations() {
+        if durationsWindow == nil {
+            durationsWindow = DurationsWindow()
+            durationsWindow?.window?.center()
+        }
+        durationsWindow?.show()
     }
 
     /// Session ▸ Usage…, and a click on the quota bar: shows the Usage window with the
@@ -8361,6 +8371,7 @@ final class SessionsWindow: NSWindowController, NSTableViewDataSource, NSTableVi
         toolCost = (cost, footprint)
         healthIssues = snapshot.health ?? []
         if healthWindow?.window?.isVisible == true { healthWindow?.update(healthIssues) }
+        durationsWindow?.reloadIfVisible()
         latest.refreshIfDue()
         if noteToken == nil { statusLabel.stringValue = "" }
         emptyLabel.stringValue = emptyWords
@@ -10186,6 +10197,16 @@ final class SessionsWindow: NSWindowController, NSTableViewDataSource, NSTableVi
                     bottom += tag.short
                 }
             }
+            // Units this session's sub-agents are out on, against their forecasts; yellow once one is over.
+            if !past, let id = s.session_id, let units = Durations.sessionCaption(id) {
+                if !bottom.isEmpty {
+                    highlights.append((NSRange(location: (bottom as NSString).length + 1, length: 1), Palette.dim))
+                    bottom += " ·\u{00A0}"
+                }
+                highlights.append((NSRange(location: (bottom as NSString).length, length: (units.text as NSString).length),
+                    units.over ? Palette.yellow : Palette.dim))
+                bottom += units.text
+            }
         case "tokens":
             top = mono(session.transcript?.tokens.map { tokens($0.total) } ?? "—", Palette.text)
             bottom = s.lines.map { "+\(Int($0.added)) −\(Int($0.removed))" } ?? ""
@@ -11290,6 +11311,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         problems += UsageWindow.selfTestProblems()
         problems += SpawnBudget.selfTestProblems()
         problems += HealthWindow.selfTestProblems()
+        problems += DurationsWindow.selfTestProblems()
         problems += LeaderboardWindow.selfTestProblems()
         problems += tmuxLookupProblems()
         // CC_SESSIONS_WINDOW_PNG=<path> saves the list window's picture, to read its top row without opening the app.
@@ -11441,6 +11463,7 @@ func buildMenu() {
     sessionMenu.addItem(
         withTitle: "Format Problems…", action: #selector(SessionsWindow.openFormatProblems), keyEquivalent: "")
     sessionMenu.addItem(withTitle: "Leaderboard…", action: #selector(SessionsWindow.openLeaderboard), keyEquivalent: "l")
+    sessionMenu.addItem(withTitle: "Agent Durations…", action: #selector(SessionsWindow.openDurations), keyEquivalent: "")
     sessionMenu.addItem(
         withTitle: "New Session Shortcut…", action: #selector(SessionsWindow.openShortcutSettings),
         keyEquivalent: "")

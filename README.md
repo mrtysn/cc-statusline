@@ -135,6 +135,17 @@ Amounts are dollars at Anthropic's list price, per message by its model: cache w
 
 The weekly cap in the footer of This week is dollars spent per percentage point between two readings of `quota-readings.jsonl`, not one reading over the window's start: an early reset granted on claude.ai makes the percentage fall mid-week, which breaks the one-point sum. Readings come from the usage endpoint, not from the status line: a session that has not redrawn since a reset still reports the old percentage, so sessions disagree. Readings are paired once they are 3 points apart, since the percentage moves in whole steps; a fall in the percentage starts the pairing over from that reading, while the week itself stays the quota's. Until two such readings exist the footer says `calibrating`.
 
+## Agent durations
+
+Session ▸ Agent Durations… opens a window over what agents-shared's `record-agent-durations` job measures (`src/Durations.swift`). The app computes no forecast: the job writes `view.json` to `${XDG_STATE_HOME:-~/.local/state}/agents-shared/agent-durations/` every 10 minutes, and the window draws it.
+
+- **In progress** lists each unit of work that is not closed: the working hours forecast from its design's length, the hours worked so far, and where it stands. A unit past its forecast is yellow, one past the forecast's upper bound red, and the headline names the running unit that is furthest over. **Last closed** shows how far finished units landed from their forecasts. Hours are working hours, the time some sub-agent of the unit was active, not clock time.
+- The line under the headline says when the reading was made and turns yellow when the job is not installed, its last run failed, or the reading is more than three runs old. **Refresh Now** runs the tracker once.
+- **Repos with units** is a form over the job's adapter file: pick a repo to change its entry, or Add a repo…. Save and Remove… go through the script's `adapter set` and `adapter remove`, which check the entry and own the file's format; a refusal is shown as the script worded it.
+- In the session list, a live session whose sub-agents are out on units says so under its state: `2 units inside forecast`, or `1 of 2 units over forecast` in yellow. A reading more than three runs old captions nothing.
+
+The script is found through the `subagent-guard` hook link, as the spawn budget's is; without agents-shared the window says so and the list is unchanged.
+
 ## Fable quota
 
 Claude Code does not pass per-model limits to the status line, so the Fable weekly figure comes from the account usage endpoint (`/api/oauth/usage`, the same one `/usage` reads). The script reads Claude Code's OAuth token from the macOS Keychain, never renews it, and makes the request in a detached background process so a redraw never waits on it. Sessions on other models neither show the bar nor make the request. Agent Bar Hopping shows the Fable quota whatever the sessions run: it fetches at launch and then on every 30-second tick (`cc-statusline.js refresh-usage`), skipped while the cache is under five minutes old. The same response gives the account's overall weekly figure (`weekly` in `usage.json`, with the kinds seen in `limit_kinds`); the 7-day bar uses it when it is newer than every session's reading, so a reset pressed on claude.ai shows without a session redrawing. A reading past its reset shows as 0%. It is shown whether or not the server marks it `is_active`, as claude.ai's usage page shows it.
