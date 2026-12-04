@@ -276,6 +276,7 @@ final class DurationsWindow: NSWindowController {
             input.lineBreakMode = .byTruncatingMiddle
             input.cell?.usesSingleLineMode = true
             input.setContentHuggingPriority(.defaultLow, for: .horizontal)
+            input.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
             input.widthAnchor.constraint(greaterThanOrEqualToConstant: 420).isActive = true
         }
         let grid = NSGridView(views: rows)
@@ -375,9 +376,12 @@ final class DurationsWindow: NSWindowController {
         let columns = NSMutableParagraphStyle()
         columns.tabStops = [250, 330, 410].map { NSTextTab(textAlignment: .left, location: $0) }
         columns.lineSpacing = 3
+        columns.headIndent = 410
+        let prose = NSMutableParagraphStyle()
+        prose.lineSpacing = 3
         let out = NSMutableAttributedString()
-        func add(_ string: String, _ font: NSFont, _ colour: NSColor) {
-            out.append(NSAttributedString(string: string, attributes: [.font: font, .foregroundColor: colour, .paragraphStyle: columns]))
+        func add(_ string: String, _ font: NSFont, _ colour: NSColor, _ style: NSParagraphStyle? = nil) {
+            out.append(NSAttributedString(string: string, attributes: [.font: font, .foregroundColor: colour, .paragraphStyle: style ?? columns]))
         }
         func heading(_ title: String, _ third: String, _ fourth: String) {
             add("\(title)\n", bold, Palette.text)
@@ -405,12 +409,12 @@ final class DurationsWindow: NSWindowController {
             }
         }
         if view?.closed.isEmpty ?? true { add("none\n", body, Palette.dim) }
-        add("\nHours are working hours: time some sub-agent of the unit was active, not clock time.\n", body, Palette.dim)
+        add("\nHours are working hours: time some sub-agent of the unit was active, not clock time.\n", body, Palette.dim, prose)
         if let live = view?.live {
-            add("Forecasts made while work remained: \(live.n) scored, typical miss ×\(live.miss), bound held \(Int(live.held))%.\n", body, Palette.dim)
+            add("Forecasts made while work remained: \(live.n) scored, typical miss ×\(live.miss), bound held \(Int(live.held))%.\n", body, Palette.dim, prose)
         }
         if let replay = view?.replay {
-            add("Forecasts replayed for work that had ended: \(replay.n) scored, typical miss ×\(replay.miss), bound held \(Int(replay.held))%.\n", body, Palette.dim)
+            add("Forecasts replayed for work that had ended: \(replay.n) scored, typical miss ×\(replay.miss), bound held \(Int(replay.held))%.\n", body, Palette.dim, prose)
         }
         report.textStorage?.setAttributedString(out)
     }
@@ -501,7 +505,7 @@ final class DurationsWindow: NSWindowController {
 
     /// The window over a made-up reading and a made-up adapter file, for the self-test: it must decode and
     /// draw the reading, say when the job is late, and save, refuse and remove an entry through the script.
-    /// `CC_SESSIONS_DURATIONS_PNG=<path>` saves the picture so the layout can be read.
+    /// `CC_SESSIONS_DURATIONS_PNG=<path>` saves the picture so the layout can be read, `CC_SESSIONS_DURATIONS_WIDTH=<points>` at that width.
     static func selfTestProblems() -> [String] {
         guard Durations.script != nil else {
             return ["durations: agents-shared's record-agent-durations.py is not found through \(SpawnBudget.hookLink.path)"]
@@ -605,6 +609,10 @@ final class DurationsWindow: NSWindowController {
                 if frame.minX < 0 || frame.maxX > content.bounds.maxX || frame.minY < 0 || frame.maxY > content.bounds.maxY {
                     problems.append("durations window: a control lies outside it at \(frame)")
                 }
+            }
+            if let width = ProcessInfo.processInfo.environment["CC_SESSIONS_DURATIONS_WIDTH"].flatMap(Double.init) {
+                window.window?.setContentSize(NSSize(width: width, height: content.bounds.height))
+                content.layoutSubtreeIfNeeded()
             }
             if let path = ProcessInfo.processInfo.environment["CC_SESSIONS_DURATIONS_PNG"],
                 let rep = content.bitmapImageRepForCachingDisplay(in: content.bounds)
