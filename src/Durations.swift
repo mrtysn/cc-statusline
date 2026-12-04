@@ -26,6 +26,16 @@ struct DurationSessionCount: Decodable {
     let over: Int
 }
 
+/// What is left for the open units together, as the job worked it out; no number when it had too few earlier runs.
+struct DurationTotal: Decodable {
+    let units: Int
+    let past_bound: Int
+    let runs: Int
+    let low_min: Double?
+    let mid_min: Double?
+    let high_min: Double?
+}
+
 struct DurationView: Decodable {
     let read_at: Double
     let activations: Int
@@ -34,6 +44,7 @@ struct DurationView: Decodable {
     let sessions: [String: DurationSessionCount]
     let live: DurationScore?
     let replay: DurationScore?
+    let total: DurationTotal?
 }
 
 /// The job's files and its script. The app computes no forecast and knows none of the adapter
@@ -396,6 +407,10 @@ final class DurationsWindow: NSWindowController {
             add("\(standing.text)\n", body, [Palette.dim, Palette.yellow, Palette.red][standing.level])
         }
         if view?.open.isEmpty ?? true { add("none\n", body, Palette.dim) }
+        if let total = view?.total, let low = total.low_min, let mid = total.mid_min, let high = total.high_min {
+            let past = total.past_bound > 0 ? " Past their bound, with no number: \(total.past_bound)." : ""
+            add("Left for the \(total.units) open unit\(total.units == 1 ? "" : "s") inside the bound, together: about \(Durations.hours(mid)), between \(Durations.hours(low)) and \(Durations.hours(high)).\(past)\n", body, Palette.text, prose)
+        }
         add("\n", body, Palette.dim)
         heading("Last closed", "Actual", "Against forecast")
         for unit in (view?.closed ?? []).prefix(8) {
@@ -526,7 +541,8 @@ final class DurationsWindow: NSWindowController {
                         {"name": "39 mail box", "repo": "made-up-repo", "running": false, "forecast_min": 200, "bound_min": 260,
                          "worked_min": 180, "agents": 7}],
              "sessions": {"s-one": {"running": 2, "over": \(over ? 1 : 0)}},
-             "live": {"n": 7, "miss": 1.89, "held": 86}, "replay": {"n": 25, "miss": 1.49, "held": 56}}
+             "live": {"n": 7, "miss": 1.89, "held": 86}, "replay": {"n": 25, "miss": 1.49, "held": 56},
+             "total": {"units": 1, "past_bound": 1, "runs": 12, "low_min": 30, "mid_min": 84, "high_min": 240}}
             """
         }
         let file = Durations.stateDir.appendingPathComponent("view.json")
@@ -544,7 +560,8 @@ final class DurationsWindow: NSWindowController {
         window.draw(Durations.view())
         let text = window.report.string
         if !window.headline.stringValue.contains("Look at unit 40 login flow") { problems.append("durations headline reads \(window.headline.stringValue)") }
-        for want in ["over by 9.8 h, past its upper bound 3.6 h", "1.4 h left", "no forecast", "×2.00, past its upper bound", "×0.90", "typical miss ×1.89"] where !text.contains(want) {
+        for want in ["over by 9.8 h, past its upper bound 3.6 h", "1.4 h left", "no forecast", "×2.00, past its upper bound", "×0.90", "typical miss ×1.89",
+                     "about 1.4 h, between 0.5 h and 4.0 h. Past their bound, with no number: 1."] where !text.contains(want) {
             problems.append("durations report lacks \"\(want)\"")
         }
         if window.healthLabel.textColor != Palette.dim { problems.append("durations: a two-minute-old reading is called late") }
