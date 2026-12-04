@@ -139,9 +139,10 @@ The weekly cap in the footer of This week is dollars spent per percentage point 
 
 Session ▸ Agent Durations… opens a window over what agents-shared's `record-agent-durations` job measures (`src/Durations.swift`). The app computes no forecast: the job writes `view.json` to `${XDG_STATE_HOME:-~/.local/state}/agents-shared/agent-durations/` every 10 minutes, and the window draws it.
 
-- **In progress** lists each unit of work that is not closed: the working hours forecast from its design's length, the hours worked so far, and where it stands. A unit past its forecast is yellow, one past the forecast's upper bound red, and the headline names the running unit that is furthest over. **Last closed** shows how far finished units landed from their forecasts. Hours are working hours, the time some sub-agent of the unit was active, not clock time.
-- The line under the headline says when the reading was made and turns yellow when the job is not installed, its last run failed, or the reading is more than three runs old. **Refresh Now** runs the tracker once.
-- **Repos with units** is a form over the job's adapter file: pick a repo to change its entry, or Add a repo…. Save and Remove… go through the script's `adapter set` and `adapter remove`, which check the entry and own the file's format; a refusal is shown as the script worded it.
+- The headline names the open unit furthest past its forecast, or says that nothing needs a look; it is yellow past the forecast and red past the forecast's upper bound. The line under it gives the working hours left for the other open units together, as a range.
+- **In progress** lists each unit that is not closed, the one furthest over first: its forecast, the hours worked so far, and the hours left or over. **Last closed** lists the last five against their forecasts; the tracker's page has them all.
+- The dim line says how old the reading is and turns yellow when the job is not installed, its last run failed, or the reading is more than three runs old. **Refresh Now** runs the tracker once.
+- **Repo Settings…** opens a form over the job's adapter file, closed until asked for: pick a repo to change its entry, or Add a repo…. Save and Remove… go through the script's `adapter set` and `adapter remove`, which check the entry and own the file's format; a refusal is shown as the script worded it.
 - In the session list, a live session whose sub-agents are out on units says so under its state: `2 units inside forecast`, or `1 of 2 units over forecast` in yellow. A reading more than three runs old captions nothing.
 
 The script is found through the `subagent-guard` hook link, as the spawn budget's is; without agents-shared the window says so and the list is unchanged.

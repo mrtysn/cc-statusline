@@ -27,7 +27,7 @@ app that lists every live session (`src/main.swift`). `README.md` describes both
   off screen to a PNG, with no window shown. Menus are not drawn.
 - The Agent Durations window (`src/Durations.swift`) draws agents-shared's `view.json` and edits the job's adapter file only
   through the script's `adapter` verbs: no forecast and no rule of that file belongs in Swift. `CC_SESSIONS_SELFTEST=1
-  CC_SESSIONS_DURATIONS_PNG=<path>` draws it over a made-up reading (`CC_SESSIONS_DURATIONS_WIDTH=<points>` at that width). A stale agents-shared clone fails its checks: pull it.
+  CC_SESSIONS_DURATIONS_PNG=<path>` draws it over a made-up reading (`CC_SESSIONS_DURATIONS_WIDTH=<points>` at that width, `CC_SESSIONS_DURATIONS_FORM=1` with the repo settings open). A stale agents-shared clone fails its checks: pull it.
 - A table cell is built through `CentredCell`, never returned as a bare `NSTextField`: a label that
   fills a taller row draws at its top. The self-test fails a bare label (`textCellProblems`) and
   reads the leaderboard's picture for text off the row's middle (`inkProblems`).

@@ -98,13 +98,33 @@ enum Durations {
     /// Where a unit stands against its forecast, and how loud that is: 0 inside, 1 over the forecast,
     /// 2 over the upper bound.
     static func standing(_ unit: DurationUnit) -> (text: String, level: Int) {
-        guard let forecast = unit.forecast_min else { return ("no forecast: too few earlier units", 0) }
+        guard let forecast = unit.forecast_min else { return ("no forecast", 0) }
         let left = forecast - unit.worked_min
         if left >= 0 { return ("\(hours(left)) left", 0) }
-        if let bound = unit.bound_min, unit.worked_min > bound {
-            return ("over by \(hours(-left)), past its upper bound \(hours(bound))", 2)
+        if let bound = unit.bound_min, unit.worked_min > bound { return ("\(hours(-left)) over", 2) }
+        return ("\(hours(-left)) over", 1)
+    }
+
+    /// The line to read first: the open unit furthest past its forecast, or that none is; `level` is the
+    /// worst unit's standing. `left` is what remains for the units inside their bound, together.
+    static func headline(_ view: DurationView?) -> (text: String, left: String, level: Int) {
+        guard let view else { return ("No reading yet.", "", 0) }
+        if view.open.isEmpty { return ("No unit is open.", "", 0) }
+        let over = view.open.filter { standing($0).level > 0 }
+        var text = "Nothing needs a look."
+        var level = 0
+        if let worst = over.max(by: { $0.worked_min - ($0.forecast_min ?? 0) < $1.worked_min - ($1.forecast_min ?? 0) }) {
+            level = over.map { standing($0).level }.max() ?? 1
+            text = "Look at \(worst.name): \(standing(worst).text)."
+            if over.count > 1 { text += " \(over.count) of \(view.open.count) open units are over." }
         }
-        return ("over by \(hours(-left))", 1)
+        var left = ""
+        if let total = view.total, let low = total.low_min, let mid = total.mid_min, let high = total.high_min {
+            let units = total.units == 1 ? "unit" : "\(total.units) units"
+            let which = total.past_bound > 0 ? "the other \(units)" : total.units == 1 ? "the 1 unit" : "all \(units)"
+            left = "About \(hours(mid)) left for \(which), between \(String(format: "%.1f", low / 60)) and \(hours(high))."
+        }
+        return (text, left, level)
     }
 
     /// The exit status launchd holds for the job's last run; nil when the job is not loaded.
@@ -131,10 +151,10 @@ enum Durations {
         }
         guard let view else { return ("No reading yet. Refresh Now makes the first one.", true) }
         let age = now.timeIntervalSince1970 - view.read_at
-        let read = "Read \(clock(view.read_at * 1000)), \(ago(view.read_at * 1000)) ago. \(view.activations) sub-agent activations in the ledger."
+        let read = "Read \(ago(view.read_at * 1000)) ago."
         if exit != 0 { return ("\(read) The job's last run failed.", true) }
-        if age > 3 * every { return ("\(read) The job runs every 10 minutes, so this reading is late.", true) }
-        return ("\(read) The job runs every 10 minutes.", false)
+        if age > 3 * every { return ("\(read) Late: the job should read every 10 minutes.", true) }
+        return (read, false)
     }
 
     /// Runs the script with these arguments; the self-test points it at its own config folder.
@@ -196,6 +216,7 @@ enum Durations {
 /// job that reads them is running, and a form over the file that says which repos have units.
 final class DurationsWindow: NSWindowController {
     private let headline = NSTextField(wrappingLabelWithString: "")
+    private let leftLabel = NSTextField(wrappingLabelWithString: "")
     private let healthLabel = NSTextField(wrappingLabelWithString: "")
     private let refreshButton = NSButton(title: "Refresh Now", target: nil, action: nil)
     fileprivate let report = NSTextView()
@@ -203,6 +224,10 @@ final class DurationsWindow: NSWindowController {
     fileprivate let repoField = NSTextField()
     fileprivate var inputs: [String: NSTextField] = [:]
     private let saveButton = NSButton(title: "Save", target: nil, action: nil)
+    private let formButton = NSButton(title: "", target: nil, action: nil)
+    /// The repo settings: hidden until asked for, since the numbers are what the window is opened for.
+    private var formViews: [NSView] = []
+    fileprivate var formShown: Bool { !(formViews.first?.isHidden ?? true) }
     fileprivate let removeButton = NSButton(title: "Remove…", target: nil, action: nil)
     fileprivate let message = NSTextField(wrappingLabelWithString: "")
     private var repos: [String: [String: String]] = [:]
@@ -216,15 +241,17 @@ final class DurationsWindow: NSWindowController {
     var jobExit: () -> Int? = Durations.lastExit
 
     private static let addTitle = "Add a repo…"
+    /// Closed units listed; the tracker's page has them all.
+    private static let closedShown = 5
 
     init() {
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 680, height: 700),
+            contentRect: NSRect(x: 0, y: 0, width: 680, height: 470),
             styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
         window.title = "Agent Durations"
         window.appearance = NSAppearance(named: .darkAqua)
         window.isReleasedWhenClosed = false
-        window.minSize = NSSize(width: 620, height: 560)
+        window.minSize = NSSize(width: 620, height: 360)
         super.init(window: window)
         guard let content = window.contentView else { return }
         content.wantsLayer = true
@@ -232,7 +259,10 @@ final class DurationsWindow: NSWindowController {
 
         headline.font = NSFont.systemFont(ofSize: 14, weight: .semibold)
         headline.textColor = Palette.text
+        headline.setContentHuggingPriority(.defaultLow, for: .horizontal)
         healthLabel.font = NSFont.systemFont(ofSize: 11)
+        leftLabel.font = NSFont.systemFont(ofSize: 12)
+        leftLabel.textColor = Palette.text
         refreshButton.target = self
         refreshButton.action = #selector(refreshNow)
         refreshButton.bezelStyle = .rounded
@@ -306,17 +336,29 @@ final class DurationsWindow: NSWindowController {
         message.font = NSFont.systemFont(ofSize: 11)
         message.textColor = Palette.dim
         message.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        let buttons = NSStackView(views: [saveButton, removeButton, message])
+        let buttons = NSStackView(views: [saveButton, removeButton])
         buttons.orientation = .horizontal
         buttons.alignment = .firstBaseline
         buttons.spacing = 10
+        formButton.target = self
+        formButton.action = #selector(toggleForm)
+        formButton.bezelStyle = .rounded
+        formButton.toolTip = "Which repos have units, and how a unit, its design file and its finish are found"
+        formButton.setContentHuggingPriority(.required, for: .horizontal)
+        let bottom = NSStackView(views: [formButton, message])
+        bottom.orientation = .horizontal
+        bottom.alignment = .firstBaseline
+        bottom.spacing = 10
+        formViews = [titleRow, grid, buttons]
+        showForm(false)
 
-        let stack = NSStackView(views: [top, healthLabel, scroll, titleRow, grid, buttons])
+        let stack = NSStackView(views: [top, leftLabel, healthLabel, scroll, bottom, titleRow, grid, buttons])
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.spacing = 10
         stack.setCustomSpacing(4, after: top)
-        stack.setCustomSpacing(16, after: scroll)
+        stack.setCustomSpacing(4, after: leftLabel)
+        stack.setCustomSpacing(12, after: scroll)
         stack.edgeInsets = NSEdgeInsets(top: 16, left: 16, bottom: 16, right: 16)
         stack.translatesAutoresizingMaskIntoConstraints = false
         content.addSubview(stack)
@@ -326,7 +368,7 @@ final class DurationsWindow: NSWindowController {
             stack.leadingAnchor.constraint(equalTo: content.leadingAnchor),
             stack.trailingAnchor.constraint(equalTo: content.trailingAnchor),
         ]
-        for view in [top, healthLabel, scroll, titleRow, grid, buttons] as [NSView] {
+        for view in [top, leftLabel, healthLabel, scroll, bottom, titleRow, grid, buttons] as [NSView] {
             constraints.append(view.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -32))
         }
         NSLayoutConstraint.activate(constraints)
@@ -341,6 +383,13 @@ final class DurationsWindow: NSWindowController {
         field.font = NSFont.systemFont(ofSize: size, weight: weight)
         field.textColor = colour
         return field
+    }
+
+    @objc fileprivate func toggleForm() { showForm(!formShown) }
+
+    private func showForm(_ shown: Bool) {
+        for view in formViews { view.isHidden = !shown }
+        formButton.title = shown ? "Hide Repo Settings" : "Repo Settings…"
     }
 
     func show() {
@@ -366,20 +415,11 @@ final class DurationsWindow: NSWindowController {
         healthLabel.stringValue = health.text
         healthLabel.textColor = health.bad ? Palette.yellow : Palette.dim
 
-        let running = view?.open.filter(\.running) ?? []
-        let over = running.filter { Durations.standing($0).level > 0 }
-        if view == nil {
-            headline.stringValue = "No reading yet."
-        } else if let worst = over.max(by: { $0.worked_min - ($0.forecast_min ?? 0) < $1.worked_min - ($1.forecast_min ?? 0) }) {
-            headline.stringValue = "Look at unit \(worst.name): \(Durations.standing(worst).text), still running. "
-                + "\(over.count) of \(running.count) running \(running.count == 1 ? "unit is" : "units are") over."
-        } else if running.isEmpty {
-            headline.stringValue = "No unit is running."
-        } else {
-            headline.stringValue = running.count == 1 ? "The 1 running unit is inside its forecast."
-                : "All \(running.count) running units are inside their forecast."
-        }
-        headline.textColor = over.isEmpty ? Palette.text : Palette.yellow
+        let lead = Durations.headline(view)
+        headline.stringValue = lead.text
+        leftLabel.stringValue = lead.left
+        leftLabel.isHidden = lead.left.isEmpty
+        headline.textColor = [Palette.text, Palette.yellow, Palette.red][lead.level]
 
         let body = NSFont.systemFont(ofSize: 12)
         let bold = NSFont.systemFont(ofSize: 12, weight: .semibold)
@@ -398,39 +438,37 @@ final class DurationsWindow: NSWindowController {
             add("\(title)\n", bold, Palette.text)
             add("Unit\tForecast\t\(third)\t\(fourth)\n", NSFont.systemFont(ofSize: 11), Palette.dim)
         }
-        heading("In progress", "So far", "Standing")
-        for unit in view?.open ?? [] {
+        // The unit that needs a look comes first: furthest past its forecast, then the running ones.
+        let open = (view?.open ?? []).enumerated().sorted { a, b in
+            let (x, y) = (Durations.standing(a.element).level, Durations.standing(b.element).level)
+            if x != y { return x > y }
+            if a.element.running != b.element.running { return a.element.running }
+            return a.offset < b.offset
+        }.map(\.element)
+        heading("In progress", "So far", "Left")
+        for unit in open {
             let standing = Durations.standing(unit)
             add(unit.name, body, Palette.text)
-            add(unit.running ? " · running" : " · between sub-agents", body, unit.running ? Palette.orange : Palette.dim)
+            add(unit.running ? " · running" : " · waiting", body, unit.running ? Palette.orange : Palette.dim)
             add("\t\(unit.forecast_min.map(Durations.hours) ?? "—")\t\(Durations.hours(unit.worked_min))\t", digits, Palette.text)
-            add("\(standing.text)\n", body, [Palette.dim, Palette.yellow, Palette.red][standing.level])
+            add("\(standing.text)\n", digits, [Palette.dim, Palette.yellow, Palette.red][standing.level])
         }
-        if view?.open.isEmpty ?? true { add("none\n", body, Palette.dim) }
-        if let total = view?.total, let low = total.low_min, let mid = total.mid_min, let high = total.high_min {
-            let past = total.past_bound > 0 ? " Past their bound, with no number: \(total.past_bound)." : ""
-            add("Left for the \(total.units) open unit\(total.units == 1 ? "" : "s") inside the bound, together: about \(Durations.hours(mid)), between \(Durations.hours(low)) and \(Durations.hours(high)).\(past)\n", body, Palette.text, prose)
-        }
+        if open.isEmpty { add("none\n", body, Palette.dim) }
         add("\n", body, Palette.dim)
-        heading("Last closed", "Actual", "Against forecast")
-        for unit in (view?.closed ?? []).prefix(8) {
+        heading("Last closed", "Actual", "Result")
+        for unit in (view?.closed ?? []).prefix(Self.closedShown) {
             add("\(unit.name)\t\(unit.forecast_min.map(Durations.hours) ?? "—")\t\(Durations.hours(unit.worked_min))\t", digits, Palette.text)
             if let forecast = unit.forecast_min, forecast > 0 {
-                let ratio = unit.worked_min / forecast
+                let diff = unit.worked_min - forecast
                 let past = unit.bound_min.map { unit.worked_min > $0 } ?? false
-                add(String(format: "×%.2f", ratio) + (past ? ", past its upper bound" : "") + "\n", digits, past ? Palette.yellow : Palette.dim)
+                add("\(Durations.hours(abs(diff))) \(diff > 0 ? "over" : "under")\n", digits, past ? Palette.yellow : diff > 0 ? Palette.text : Palette.dim)
             } else {
                 add("no forecast\n", body, Palette.dim)
             }
         }
         if view?.closed.isEmpty ?? true { add("none\n", body, Palette.dim) }
-        add("\nHours are working hours: time some sub-agent of the unit was active, not clock time.\n", body, Palette.dim, prose)
-        if let live = view?.live {
-            add("Forecasts made while work remained: \(live.n) scored, typical miss ×\(live.miss), bound held \(Int(live.held))%.\n", body, Palette.dim, prose)
-        }
-        if let replay = view?.replay {
-            add("Forecasts replayed for work that had ended: \(replay.n) scored, typical miss ×\(replay.miss), bound held \(Int(replay.held))%.\n", body, Palette.dim, prose)
-        }
+        let miss = view?.live.map { " Forecasts made before the work miss by ×\($0.miss), typically." } ?? ""
+        add("\nWorking hours, not clock hours.\(miss)\n", body, Palette.dim, prose)
         report.textStorage?.setAttributedString(out)
     }
 
@@ -520,7 +558,8 @@ final class DurationsWindow: NSWindowController {
 
     /// The window over a made-up reading and a made-up adapter file, for the self-test: it must decode and
     /// draw the reading, say when the job is late, and save, refuse and remove an entry through the script.
-    /// `CC_SESSIONS_DURATIONS_PNG=<path>` saves the picture so the layout can be read, `CC_SESSIONS_DURATIONS_WIDTH=<points>` at that width.
+    /// `CC_SESSIONS_DURATIONS_PNG=<path>` saves the picture so the layout can be read, `CC_SESSIONS_DURATIONS_WIDTH=<points>` at that width,
+    /// `CC_SESSIONS_DURATIONS_FORM=1` with the repo settings open.
     static func selfTestProblems() -> [String] {
         guard Durations.script != nil else {
             return ["durations: agents-shared's record-agent-durations.py is not found through \(SpawnBudget.hookLink.path)"]
@@ -559,12 +598,15 @@ final class DurationsWindow: NSWindowController {
         window.jobExit = { 0 }
         window.draw(Durations.view())
         let text = window.report.string
-        if !window.headline.stringValue.contains("Look at unit 40 login flow") { problems.append("durations headline reads \(window.headline.stringValue)") }
-        for want in ["over by 9.8 h, past its upper bound 3.6 h", "1.4 h left", "no forecast", "×2.00, past its upper bound", "×0.90", "typical miss ×1.89",
-                     "about 1.4 h, between 0.5 h and 4.0 h. Past their bound, with no number: 1."] where !text.contains(want) {
+        if window.headline.stringValue != "Look at 40 login flow: 9.8 h over." || window.leftLabel.stringValue != "About 1.4 h left for the other unit, between 0.5 and 4.0 h." { problems.append("durations headline reads \(window.headline.stringValue)") }
+        for want in ["9.8 h over", "1.4 h left", "no forecast", "2.0 h over", "0.3 h under", "miss by ×1.89"] where !text.contains(want) {
             problems.append("durations report lacks \"\(want)\"")
         }
         if window.healthLabel.textColor != Palette.dim { problems.append("durations: a two-minute-old reading is called late") }
+        if window.headline.textColor != Palette.red { problems.append("durations: a unit past its bound does not turn the headline red") }
+        if !text.contains("40 login flow · running\t3.1 h") || text.range(of: "40 login flow")!.lowerBound > text.range(of: "43 save sync")!.lowerBound {
+            problems.append("durations: the unit past its bound is not listed first")
+        }
         if Durations.sessionCaption("s-one")?.text != "1 of 2 units over forecast" || Durations.sessionCaption("s-two") != nil {
             problems.append("durations session caption reads \(Durations.sessionCaption("s-one")?.text ?? "nothing")")
         }
@@ -578,7 +620,7 @@ final class DurationsWindow: NSWindowController {
             return (true, "")
         }
         window.finishRefresh(window.runTracker())
-        if !window.headline.stringValue.contains("inside its forecast") { problems.append("durations after a refresh reads \(window.headline.stringValue)") }
+        if !window.headline.stringValue.hasPrefix("Nothing needs a look.") { problems.append("durations after a refresh reads \(window.headline.stringValue)") }
         if Durations.sessionCaption("s-one")?.text != "2 units inside forecast" { problems.append("durations session caption after a refresh is wrong") }
         window.finishRefresh((false, "the run broke"))
         if window.message.stringValue != "the run broke" || !window.refreshButton.isEnabled { problems.append("durations: a failed refresh is not said") }
@@ -592,6 +634,9 @@ final class DurationsWindow: NSWindowController {
         window.draw(Durations.view())
 
         // The form: an empty file offers only Add; a save lands through the script; a bad pattern is refused; Remove drops it.
+        if window.formShown { problems.append("durations: the repo settings are open before they are asked for") }
+        window.toggleForm()
+        if !window.formShown { problems.append("durations: Repo Settings does not open the form") }
         window.loadRepos(select: nil)
         if window.repoPopup.titleOfSelectedItem != addTitle || window.removeButton.isEnabled || !window.repoField.isEditable {
             problems.append("durations form over no adapter file does not start on Add a repo")
@@ -620,12 +665,17 @@ final class DurationsWindow: NSWindowController {
 
         if let content = window.window?.contentView {
             content.layoutSubtreeIfNeeded()
-            for view in [window.report.enclosingScrollView, window.saveButton, window.message, window.repoPopup] as [NSView?] {
+            for view in [window.report.enclosingScrollView, window.saveButton, window.message, window.repoPopup, window.formButton] as [NSView?] {
                 guard let view else { continue }
                 let frame = view.convert(view.bounds, to: content)
                 if frame.minX < 0 || frame.maxX > content.bounds.maxX || frame.minY < 0 || frame.maxY > content.bounds.maxY {
                     problems.append("durations window: a control lies outside it at \(frame)")
                 }
+            }
+            if ProcessInfo.processInfo.environment["CC_SESSIONS_DURATIONS_FORM"] == nil {
+                window.toggleForm()
+                window.window?.setContentSize(NSSize(width: content.bounds.width, height: 470))
+                content.layoutSubtreeIfNeeded()
             }
             if let width = ProcessInfo.processInfo.environment["CC_SESSIONS_DURATIONS_WIDTH"].flatMap(Double.init) {
                 window.window?.setContentSize(NSSize(width: width, height: content.bounds.height))
