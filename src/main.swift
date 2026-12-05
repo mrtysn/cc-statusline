@@ -680,22 +680,28 @@ enum GuardBypassAll {
 }
 
 /// The subagent-guard hook's approval for a session. Past its spawn budget the
-/// hook asks once, then leaves /tmp/claude-spawn-asked-<session id> and asks no
-/// more for that session; making that file here is approving in advance, and
-/// removing it makes the hook ask again past the budget. The nesting ban stays.
+/// hook asks once, then leaves <config>/subagent-guard/sessions/<session id>.asked
+/// and asks no more for that session; making that file here is approving in advance,
+/// and removing it makes the hook ask again past the budget. The nesting ban stays.
+/// The path is the hook's own (agents-shared, hooks/subagent-guard.sh): the one place.
 enum SpawnGuard {
-    private static func file(_ session: String) -> String { "/tmp/claude-spawn-asked-\(session)" }
+    static func file(_ session: String) -> URL {
+        (selfTest ? selfTestRoot.appendingPathComponent("config") : xdgDir("CLAUDE_CONFIG_DIR", fallback: ".claude"))
+            .appendingPathComponent("subagent-guard/sessions").appendingPathComponent("\(session).asked")
+    }
 
     /// Off for this session, by its own file or for every session.
     static func bypassed(_ session: String) -> Bool {
-        GuardBypassAll.on(GuardBypassAll.spawn) || FileManager.default.fileExists(atPath: file(session))
+        GuardBypassAll.on(GuardBypassAll.spawn) || fm.fileExists(atPath: file(session).path)
     }
 
     static func toggleBypass(for session: String) {
-        if FileManager.default.fileExists(atPath: file(session)) {
-            try? FileManager.default.removeItem(atPath: file(session))
+        let url = file(session)
+        if fm.fileExists(atPath: url.path) {
+            try? fm.removeItem(at: url)
         } else {
-            FileManager.default.createFile(atPath: file(session), contents: Data())
+            try? fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            fm.createFile(atPath: url.path, contents: Data())
         }
     }
 }
@@ -8218,6 +8224,20 @@ final class SessionsWindow: NSWindowController, NSTableViewDataSource, NSTableVi
             if guardsLabel.isHidden { problems.append("\(hook) bypassed for all sessions shows no warning") }
             toggle()
             if bypassed() || !guardsLabel.isHidden { problems.append("\(hook) stays bypassed after the Guards menu turned it back on") }
+        }
+
+        // The per-session spawn switch makes and removes the file the subagent-guard hook reads.
+        let spawnMark = SpawnGuard.file("selftest-session")
+        if !spawnMark.path.hasSuffix("/subagent-guard/sessions/selftest-session.asked") {
+            problems.append("the spawn guard's session file is \(spawnMark.path), not the hook's sessions/<id>.asked")
+        }
+        SpawnGuard.toggleBypass(for: "selftest-session")
+        if !fm.fileExists(atPath: spawnMark.path) || !SpawnGuard.bypassed("selftest-session") {
+            problems.append("the per-session spawn switch leaves no approval file")
+        }
+        SpawnGuard.toggleBypass(for: "selftest-session")
+        if fm.fileExists(atPath: spawnMark.path) || SpawnGuard.bypassed("selftest-session") {
+            problems.append("the per-session spawn switch does not remove its approval file")
         }
 
         problems += selectModeProblems(fixture: fixture)
