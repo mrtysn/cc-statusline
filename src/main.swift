@@ -9639,15 +9639,21 @@ final class SessionsWindow: NSWindowController, NSTableViewDataSource, NSTableVi
     }
 
     /// Every finished session that can be opened again, newest first: not open again elsewhere, with
-    /// a prompt sent and a recorded launch directory. Each id once, at its latest end.
+    /// a prompt sent, a recorded launch directory and a transcript still on disk. Each id once, at its latest end.
     private func recoverCandidates() -> [RecoverCandidate] {
         let open = Set(allRows.filter { !$0.past }.compactMap { $0.session.summary.session_id })
+        let projects = xdgDir("CLAUDE_CONFIG_DIR", fallback: ".claude").appendingPathComponent("projects")
+        let projectDirs = (try? FileManager.default.contentsOfDirectory(at: projects, includingPropertiesForKeys: nil)) ?? []
+        /// A transcript deleted after the session ended leaves its record behind; `claude --resume` then refuses the id.
+        let hasTranscript = { (id: String) in
+            projectDirs.contains { FileManager.default.fileExists(atPath: $0.appendingPathComponent("\(id).jsonl").path) }
+        }
         var seen = Set<String>()
         return allRows.filter { $0.past }.map(\.session)
             .sorted { ($0.ended?.at ?? $0.active_at ?? $0.updated_at) > ($1.ended?.at ?? $1.active_at ?? $1.updated_at) }
             .compactMap { session in
                 let s = session.summary
-                guard let id = s.session_id, !open.contains(id), seen.insert(id).inserted, session.transcript != nil,
+                guard let id = s.session_id, !open.contains(id), seen.insert(id).inserted, session.transcript != nil, hasTranscript(id),
                       let dir = s.project_dir,
                       let command = resumeCommand(s, mode: session.transcript?.mode) else { return nil }
                 return RecoverCandidate(
