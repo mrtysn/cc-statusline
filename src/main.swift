@@ -9605,6 +9605,11 @@ final class SessionsWindow: NSWindowController, NSTableViewDataSource, NSTableVi
         note("Saving iTerm tabs", seconds: 10)
         let seen = seenSessions()
         itermTabsQueue.async {
+            if runningITermPid() != nil, !itermAnswersWithin(3) {
+                let record = forceRestartRecord()
+                DispatchQueue.main.async { [weak self] in self?.offerForceRestart(record, seen: seen) }
+                return
+            }
             let (record, message) = saveITermTabs(seen: seen)
             DispatchQueue.main.async { [weak self] in
                 guard let self = self else { return }
@@ -9634,6 +9639,33 @@ final class SessionsWindow: NSWindowController, NSTableViewDataSource, NSTableVi
                         DispatchQueue.main.async { [weak self] in self?.tellSheet("iTerm2 restart", lines[0], lines: Array(lines.dropFirst())) }
                     }
                 }
+            }
+        }
+    }
+
+    /// Restart, Keep Tabs on an iTerm that does not answer: the automatic save is brought back after
+    /// a force restart, once the owner confirms.
+    private func offerForceRestart(_ record: SavedTabs?, seen: [SeenSession]) {
+        guard let window = window else { return }
+        guard let record = record else {
+            tellSheet("iTerm2 was not restarted", "iTerm2 does not answer, and no automatic save of its tabs exists to bring back")
+            return
+        }
+        let tabs = record.windows.flatMap(\.tabs)
+        let alert = NSAlert()
+        alert.messageText = "iTerm2 does not answer. Force restart it?"
+        alert.informativeText = "Force restart hangs up each tmux tab's shell, ends iTerm2, opens it again and brings back the \(tabs.count) tab\(tabs.count == 1 ? "" : "s") saved automatically at \(record.savedAt).\n\nThe tmux sessions keep running. Programs in plain tabs end with iTerm2. A tmux tab running anything besides its shell and tmux is left alone and named in the report."
+        alert.addButton(withTitle: "Force Restart")
+        alert.addButton(withTitle: "Cancel")
+        alert.beginSheetModal(for: window) { response in
+            guard response == .alertFirstButtonReturn else { return }
+            let report = { (message: String, seconds: Double) in DispatchQueue.main.async { [weak self] in self?.note(message, seconds: seconds) } }
+            let sessions = Set(tabs.compactMap(\.session))
+            let names = self.tmuxSessionNames()
+            itermTabsQueue.async {
+                let result = runITermRestart(sessions: sessions, force: true, liveITermRestartSteps(seen: seen, report: report, names: names))
+                let lines = result.components(separatedBy: "\n")
+                DispatchQueue.main.async { [weak self] in self?.tellSheet("iTerm2 force restart", lines[0], lines: Array(lines.dropFirst())) }
             }
         }
     }
@@ -11587,6 +11619,17 @@ if let names = ProcessInfo.processInfo.environment["CC_SESSIONS_SEND_TO"] {
     let outcome = relayMessage(text, to: names.split(separator: ",").map(String.init), as: relayName)
     for (name, why) in outcome.sorted(by: { $0.key < $1.key }) { print("\(name): \(why ?? "delivered")") }
     exit(outcome.values.allSatisfy { $0 == nil } ? 0 : 1)
+}
+
+// CC_SESSIONS_RESTART_ITERM=1: force restart of a frozen iTerm from a terminal, with no window.
+// Brings back the automatic save of the tabs and prints each step and the outcome.
+if ProcessInfo.processInfo.environment["CC_SESSIONS_RESTART_ITERM"] == "1" {
+    guard let record = forceRestartRecord() else { print("No automatic save of the iTerm tabs: nothing to bring back"); exit(1) }
+    print("Bringing back \(record.windows.flatMap(\.tabs).count) tabs saved at \(record.savedAt)")
+    let result = runITermRestart(sessions: Set(record.windows.flatMap(\.tabs).compactMap(\.session)), force: true,
+                                 liveITermRestartSteps(seen: [], report: { message, _ in print(message) }))
+    print(result)
+    exit(0)
 }
 
 let app = NSApplication.shared
