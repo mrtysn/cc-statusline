@@ -9638,16 +9638,43 @@ final class SessionsWindow: NSWindowController, NSTableViewDataSource, NSTableVi
         }
     }
 
+    /// Answers whether a session's transcript is still on disk. A transcript deleted after the session
+    /// ended leaves its record behind, and `claude --resume` then refuses the id.
+    private func transcriptChecker() -> (String) -> Bool {
+        let projects = xdgDir("CLAUDE_CONFIG_DIR", fallback: ".claude").appendingPathComponent("projects")
+        let projectDirs = (try? FileManager.default.contentsOfDirectory(at: projects, includingPropertiesForKeys: nil)) ?? []
+        return { id in
+            projectDirs.contains { FileManager.default.fileExists(atPath: $0.appendingPathComponent("\(id).jsonl").path) }
+        }
+    }
+
+    /// Deletes the cache records of finished sessions whose transcript is gone, and returns how many
+    /// sessions that was. Open sessions are never touched: a new one has no transcript until its first prompt.
+    @discardableResult
+    func pruneMissingTranscripts() -> Int {
+        let hasTranscript = transcriptChecker()
+        let ids = Set(allRows.filter { $0.past }.compactMap { $0.session.summary.session_id }).filter { !hasTranscript($0) }
+        for id in ids {
+            for dir in ["live", "scan", "topics"] {
+                for ext in ["json", "seen"] {
+                    try? FileManager.default.removeItem(at: cacheDir.appendingPathComponent(dir).appendingPathComponent("\(id).\(ext)"))
+                }
+            }
+        }
+        if !ids.isEmpty { log("pruned \(ids.count) finished sessions with no transcript: \(ids.sorted().joined(separator: ", "))") }
+        return ids.count
+    }
+
+    @objc func pruneMissingSessionsAction() {
+        let count = pruneMissingTranscripts()
+        note(count == 0 ? "No finished sessions are missing a transcript" : "Removed \(count) finished session\(count == 1 ? "" : "s") with no transcript", seconds: 4)
+    }
+
     /// Every finished session that can be opened again, newest first: not open again elsewhere, with
     /// a prompt sent, a recorded launch directory and a transcript still on disk. Each id once, at its latest end.
     private func recoverCandidates() -> [RecoverCandidate] {
         let open = Set(allRows.filter { !$0.past }.compactMap { $0.session.summary.session_id })
-        let projects = xdgDir("CLAUDE_CONFIG_DIR", fallback: ".claude").appendingPathComponent("projects")
-        let projectDirs = (try? FileManager.default.contentsOfDirectory(at: projects, includingPropertiesForKeys: nil)) ?? []
-        /// A transcript deleted after the session ended leaves its record behind; `claude --resume` then refuses the id.
-        let hasTranscript = { (id: String) in
-            projectDirs.contains { FileManager.default.fileExists(atPath: $0.appendingPathComponent("\(id).jsonl").path) }
-        }
+        let hasTranscript = transcriptChecker()
         var seen = Set<String>()
         return allRows.filter { $0.past }.map(\.session)
             .sorted { ($0.ended?.at ?? $0.active_at ?? $0.updated_at) > ($1.ended?.at ?? $1.active_at ?? $1.updated_at) }
@@ -11277,6 +11304,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         AppLifecycle.install(hideFromDock: false, reopen: { [weak self] in
             if let window = self?.controller?.window { AppWindow.show(window) }
         })
+        // The first refresh has filled the list by then.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self] in self?.controller?.pruneMissingTranscripts() }
         // The receiver hears a launch and every stop; no heartbeat, the app is opened and quit by hand.
         Reporter.start(tool: "cc-sessions")
     }
@@ -11472,6 +11501,9 @@ func buildMenu() {
         keyEquivalent: "")
     sessionMenu.addItem(
         withTitle: "Resume Closed Sessions…", action: #selector(SessionsWindow.resumeClosedSessions),
+        keyEquivalent: "")
+    sessionMenu.addItem(
+        withTitle: "Remove Sessions With No Transcript", action: #selector(SessionsWindow.pruneMissingSessionsAction),
         keyEquivalent: "")
     sessionMenu.addItem(.separator())
     sessionMenu.addItem(
