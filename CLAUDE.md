@@ -15,6 +15,9 @@ app that lists every live session (`src/main.swift`). `README.md` describes both
   using it (`relaunchBlocker`: no long job, sheet, dialog or menu, no click or key in the last
   minute), into the background with no focus. `~/Library/Logs/cc-sessions.log` shows
   `relaunch after a reinstall waits: <why>`, then `relaunched after a reinstall`; report which.
+  A running copy built before commit 88273b2 has no self-relaunch: the log shows neither line and
+  the install keeps saying `restart_needed`. That copy is restarted once, on the owner's yes, with
+  `kill -TERM <pid>` and then `open-app-for-user -a "CC Sessions"`.
 - Never click, press keys or bring windows forward to test the app while the user is at the machine.
   The built binary is `.build/release/CCSessions`, fresh after `project-lifecycle test`; the app bundle
   under `.build/project-lifecycle/` is only rewritten by `install` and shows the previous build.
