@@ -657,6 +657,9 @@ struct ITermRestartSteps {
     /// After a force restart's restore: the ttys of iTerm's sessions once it answers (the windows it
     /// opened by itself at launch), and closing those of them that hold nothing but an idle shell.
     var itermTtys: () -> [String] = { [] }
+    /// Before a force restart ends iTerm: a few seconds' sample of it, for finding what froze it.
+    /// Returns the file it was saved to.
+    var captureSample: (pid_t) -> String? = { _ in nil }
     var closeIdleShells: ([String]) -> [String] = { _ in [] }
 }
 
@@ -688,6 +691,8 @@ func runITermRestart(sessions: Set<String>, force: Bool = false, _ steps: ITermR
     func stop(_ message: String) -> String { steps.log("restart-iterm: \(message)"); steps.report(message, 30); return message }
     var notes: [String] = []
     if force, let old = steps.itermPid() {
+        steps.report("Force restart: saving a sample of iTerm2 first", 30)
+        if let sample = steps.captureSample(old) { notes.append("sample of iTerm2 before the restart: \(sample)") }
         let ttys = steps.controlClientTtys()
         steps.report("Force restart: detaching \(ttys.count) tmux tab\(ttys.count == 1 ? "" : "s") and ending iTerm2", 60)
         steps.detachClients(ttys)
@@ -706,7 +711,7 @@ func runITermRestart(sessions: Set<String>, force: Bool = false, _ steps: ITermR
             }
         }
         if !gone { return stop("iTerm2 did not end even when killed; nothing was restored") }
-        notes = steps.hangUpTabs(ttys)
+        notes += steps.hangUpTabs(ttys)
         notes.forEach { steps.log("restart-iterm: \($0)") }
     } else if let old = steps.itermPid() {
         steps.report("Quitting iTerm2; answer its prompt if it asks", 120)
@@ -1209,6 +1214,12 @@ func liveITermRestartSteps(seen: [SeenSession], report: @escaping (String, Doubl
             let out = runScript("tell application id \"\(itermBundleId)\" to tty of sessions of tabs of windows", label: "restart-iterm: ttys")
             return out.components(separatedBy: CharacterSet(charactersIn: ", {}\n")).filter { $0.hasPrefix("/dev/tty") }
         },
+        captureSample: { pid in
+            try? FileManager.default.createDirectory(atPath: savedTabsFolder, withIntermediateDirectories: true)
+            let path = freezeSamplePath()
+            _ = commandOutput("/usr/bin/sample", [String(pid), "3", "-file", path])
+            return FileManager.default.fileExists(atPath: path) ? path : nil
+        },
         closeIdleShells: { ttys in
             ttys.compactMap { tty in
                 let name = (tty as NSString).lastPathComponent
@@ -1390,17 +1401,18 @@ func itermTabsProblems() -> [String] {
             terminateITerm: { _, hard in calls.append(hard ? "kill" : "term"); if endsOn == hard { pid = nil } },
             hangUpTabs: { calls.append("hangup \($0.joined())"); return ["hung up ttys008"] },
             itermTtys: { calls.append("ttys"); return ["/dev/ttys001"] },
+            captureSample: { _ in calls.append("sample"); return "/x/iterm-freeze.txt" },
             closeIdleShells: { calls.append("close \($0.joined())"); return ["closed ttys001"] })
         let result = runITermRestart(sessions: ["a"], force: true, steps)
         return (calls, result)
     }
     let forced = force(endsOn: false)
-    if forced.calls != ["detach /dev/ttys008", "term", "hangup /dev/ttys008", "launch", "ttys", "restore", "close /dev/ttys001"]
-        || !forced.result.contains("hung up ttys008") || !forced.result.contains("closed ttys001") {
+    if forced.calls != ["sample", "detach /dev/ttys008", "term", "hangup /dev/ttys008", "launch", "ttys", "restore", "close /dev/ttys001"]
+        || !forced.result.contains("hung up ttys008") || !forced.result.contains("closed ttys001") || !forced.result.contains("/x/iterm-freeze.txt") {
         problems.append("force restart order was \(forced.calls), said \(forced.result)")
     }
     let killed = force(endsOn: true)
-    if killed.calls != ["detach /dev/ttys008", "term", "kill", "hangup /dev/ttys008", "launch", "ttys", "restore", "close /dev/ttys001"] { problems.append("force restart did not escalate to SIGKILL: \(killed.calls)") }
+    if killed.calls != ["sample", "detach /dev/ttys008", "term", "kill", "hangup /dev/ttys008", "launch", "ttys", "restore", "close /dev/ttys001"] { problems.append("force restart did not escalate to SIGKILL: \(killed.calls)") }
     let unkillable = force(endsOn: nil)
     if unkillable.calls.contains("hangup /dev/ttys008") || unkillable.calls.contains("restore") { problems.append("force restart went on with iTerm still running: \(unkillable.calls)") }
 
@@ -1409,6 +1421,13 @@ func itermTabsProblems() -> [String] {
     if quiet.login != 45999 || !quiet.others.isEmpty { problems.append("a tmux tab with only its shells was not hung up: \(quiet)") }
     let restoredTab = tabHangUp(" 55155 /bin/zsh\n 55169 tmux\n")
     if restoredTab.login != 55155 || !restoredTab.others.isEmpty { problems.append("a restored tmux tab with no login was not hung up: \(restoredTab)") }
+    // The status cookie: the file's two values are read, and a new cookie replaces the file only when one came back.
+    if statusCookieEnvironment("ITERM2_COOKIE=abc ITERM2_KEY=def\n") != ["ITERM2_COOKIE": "abc", "ITERM2_KEY": "def"]
+        || statusCookieEnvironment("") != nil { problems.append("the status cookie file was misread") }
+    let request = statusCookieRequestCommand(it2: "/A/it2", file: "/h/c.env")
+    if !request.contains("umask 077") || !request.contains("[ -s \"/h/c.env.new\" ] && mv \"/h/c.env.new\" \"/h/c.env\"") {
+        problems.append("the cookie request could leave an empty or readable cookie file: \(request)")
+    }
     let busy = tabHangUp(" 1 /usr/bin/login\n 2 -zsh\n 3 vim\n")
     if busy.login != nil || busy.others != ["vim"] { problems.append("a tab running vim would be hung up: \(busy)") }
     return problems
@@ -1474,4 +1493,67 @@ func autosaveProblems() -> [String] {
     renamed.savedAt = "later"
     if recordContent(renamed) != recordContent(a) { problems.append("a new title counted as a change of tabs") }
     return problems
+}
+
+// MARK: Status cookie
+
+/// The reusable API cookie the Claude status hook runs with (dev-env's settings run iTerm's cc-status
+/// only when this file exists). iTerm keeps cookies in memory only, so each new iTerm rejects it.
+let statusCookieFile = (NSHomeDirectory() as NSString).appendingPathComponent(".config/cc-status-auth/cookie.env")
+
+/// iTerm's own it2, inside the running iTerm's bundle.
+func bundledIT2() -> String? {
+    guard let app = NSWorkspace.shared.urlForApplication(withBundleIdentifier: itermBundleId) else { return nil }
+    let path = app.appendingPathComponent("Contents/Resources/utilities/it2").path
+    return FileManager.default.isExecutableFile(atPath: path) ? path : nil
+}
+
+/// The cookie file's ITERM2_COOKIE and ITERM2_KEY, or nil when it holds neither.
+func statusCookieEnvironment(_ text: String) -> [String: String]? {
+    var env: [String: String] = [:]
+    for word in text.split(whereSeparator: { $0 == " " || $0 == "\n" }) {
+        let pair = word.split(separator: "=", maxSplits: 1).map(String.init)
+        if pair.count == 2, pair[0] == "ITERM2_COOKIE" || pair[0] == "ITERM2_KEY" { env[pair[0]] = pair[1] }
+    }
+    return env["ITERM2_COOKIE"] == nil ? nil : env
+}
+
+/// The command of the window that asks iTerm for a new cookie: the owner picks a duration in iTerm's
+/// banner, and the cookie replaces the file only when one came back. The window closes with it.
+func statusCookieRequestCommand(it2: String, file: String) -> String {
+    let new = file + ".new"
+    return "/bin/zsh -c 'umask 077; print \"Pick Forever in the banner above: the Claude status messages need it after each iTerm launch.\"; "
+        + "\"\(it2)\" auth cookie > \"\(new)\" && [ -s \"\(new)\" ] && mv \"\(new)\" \"\(file)\"; rm -f \"\(new)\"'"
+}
+
+/// Once per iTerm process: when the status cookie exists but this iTerm rejects it, opens a window
+/// that asks for a new one. The check connects with the cookie, so it sends no Apple Event.
+func renewStatusCookieIfNeeded(checkedPid: inout pid_t?) {
+    guard FileManager.default.fileExists(atPath: statusCookieFile), let pid = runningITermPid(), pid != checkedPid,
+          let it2 = bundledIT2() else { return }
+    checkedPid = pid
+    guard let text = try? String(contentsOfFile: statusCookieFile, encoding: .utf8),
+          let cookie = statusCookieEnvironment(text) else { return }
+    let task = Process()
+    task.executableURL = URL(fileURLWithPath: it2)
+    task.arguments = ["session", "list"]
+    task.environment = ProcessInfo.processInfo.environment.merging(cookie) { _, new in new }
+    let err = Pipe()
+    task.standardOutput = FileHandle.nullDevice
+    task.standardError = err
+    guard (try? task.run()) != nil else { return }
+    let message = String(data: (try? err.fileHandleForReading.readToEnd()) ?? Data(), encoding: .utf8) ?? ""
+    task.waitUntilExit()
+    guard task.terminationStatus != 0, message.contains("Authentication failed") else { return }
+    log("status cookie: iTerm \(pid) rejects it; asking for a new one")
+    let command = statusCookieRequestCommand(it2: it2, file: statusCookieFile)
+        .replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
+    _ = runScript("tell application id \"\(itermBundleId)\" to create window with default profile command \"\(command)\"",
+                  label: "status cookie: request")
+}
+
+/// Where a force restart keeps the sample of the iTerm it ends, newest by name.
+func freezeSamplePath(_ date: Date = Date()) -> String {
+    let stamp = ISO8601DateFormatter().string(from: date).replacingOccurrences(of: ":", with: "-")
+    return (savedTabsFolder as NSString).appendingPathComponent("iterm-freeze-\(stamp).txt")
 }

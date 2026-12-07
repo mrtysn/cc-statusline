@@ -9562,6 +9562,8 @@ final class SessionsWindow: NSWindowController, NSTableViewDataSource, NSTableVi
 
     private var autosaveState = AutosaveState()
     private var autosaveQueued = false
+    /// The iTerm process whose acceptance of the status cookie was last checked (itermTabsQueue only).
+    nonisolated(unsafe) private var statusCookiePid: pid_t? = nil
     /// Set by a coming shutdown or logout: the tabs closing under it are not the tabs to keep.
     private var autosaveStoppedUntil = Date.distantPast
 
@@ -9574,6 +9576,7 @@ final class SessionsWindow: NSWindowController, NSTableViewDataSource, NSTableVi
             guard let self = self else { return }
             var state = DispatchQueue.main.sync { self.autosaveState }
             autosaveITermTabs(seen: seen, state: &state)
+            renewStatusCookieIfNeeded(checkedPid: &self.statusCookiePid)
             DispatchQueue.main.async { self.autosaveState = state; self.autosaveQueued = false }
         }
     }
