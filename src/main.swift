@@ -4650,7 +4650,7 @@ final class ShortcutRecorder: NSButton {
 
 /// New Session Shortcut: the window where the global shortcut is recorded,
 /// cleared, and its refusal shown. Nothing is set until something is recorded.
-/// Usage, from the Session menu or a click on the quota bar: what the account's
+/// Usage, from the Tools menu or a click on the quota bar: what the account's
 /// usage endpoint says beyond the three quotas drawn there — Fable's share of the
 /// week, credit grants, the monthly spend cap and where the week went. A titled
 /// window, not a popover, so the capture script can read it.
@@ -9334,7 +9334,7 @@ final class SessionsWindow: NSWindowController, NSTableViewDataSource, NSTableVi
 
     // MARK: local-repos-list
 
-    /// Repo Tags from the Session menu or the header: a new tag offers the
+    /// Repo Tags from the Tools menu or the header: a new tag offers the
     /// selected session's folder first.
     @objc func openRepoTags() {
         showRepoTags(folder: tagStore.repo(for: selected?.session.summary.project_dir)?.name)
@@ -11560,34 +11560,43 @@ func buildMenu() {
     sessionMenu.addItem(
         withTitle: "Remove Sessions With No Transcript", action: #selector(SessionsWindow.pruneMissingSessionsAction),
         keyEquivalent: "")
-    sessionMenu.addItem(.separator())
-    sessionMenu.addItem(
-        withTitle: "Save iTerm Tabs", action: #selector(SessionsWindow.saveITermTabsAction),
-        keyEquivalent: "")
-    sessionMenu.addItem(
-        withTitle: "Restore iTerm Tabs", action: #selector(SessionsWindow.restoreITermTabsAction),
-        keyEquivalent: "")
-    sessionMenu.addItem(
-        withTitle: "Restart iTerm2, Keep Tabs…", action: #selector(SessionsWindow.restartITermKeepTabs),
-        keyEquivalent: "")
-    sessionMenu.addItem(
-        withTitle: "Force Restart iTerm2 Now", action: #selector(SessionsWindow.forceRestartITermNow),
-        keyEquivalent: "")
-    sessionMenu.addItem(.separator())
-    sessionMenu.addItem(withTitle: "Repo Tags…", action: #selector(SessionsWindow.openRepoTags), keyEquivalent: "")
-    sessionMenu.addItem(withTitle: "Usage…", action: #selector(SessionsWindow.openUsage), keyEquivalent: "")
-    sessionMenu.addItem(
-        withTitle: "Format Problems…", action: #selector(SessionsWindow.openFormatProblems), keyEquivalent: "")
-    sessionMenu.addItem(withTitle: "Leaderboard…", action: #selector(SessionsWindow.openLeaderboard), keyEquivalent: "l")
-    sessionMenu.addItem(withTitle: "Agent Durations…", action: #selector(SessionsWindow.openDurations), keyEquivalent: "")
-    sessionMenu.addItem(
-        withTitle: "New Session Shortcut…", action: #selector(SessionsWindow.openShortcutSettings),
-        keyEquivalent: "")
-    sessionMenu.addItem(
-        withTitle: "Show Sessions Shortcuts…", action: #selector(SessionsWindow.openListShortcutSettings),
-        keyEquivalent: "")
     sessionItem.submenu = sessionMenu
     main.addItem(sessionItem)
+
+    let itermItem = NSMenuItem()
+    let itermMenu = NSMenu(title: "iTerm")
+    itermMenu.addItem(
+        withTitle: "Save iTerm Tabs", action: #selector(SessionsWindow.saveITermTabsAction),
+        keyEquivalent: "")
+    itermMenu.addItem(
+        withTitle: "Restore iTerm Tabs", action: #selector(SessionsWindow.restoreITermTabsAction),
+        keyEquivalent: "")
+    itermMenu.addItem(
+        withTitle: "Restart iTerm2, Keep Tabs…", action: #selector(SessionsWindow.restartITermKeepTabs),
+        keyEquivalent: "")
+    itermMenu.addItem(
+        withTitle: "Force Restart iTerm2 Now", action: #selector(SessionsWindow.forceRestartITermNow),
+        keyEquivalent: "")
+    itermItem.submenu = itermMenu
+    main.addItem(itermItem)
+
+    let toolsItem = NSMenuItem()
+    let toolsMenu = NSMenu(title: "Tools")
+    toolsMenu.addItem(withTitle: "Repo Tags…", action: #selector(SessionsWindow.openRepoTags), keyEquivalent: "")
+    toolsMenu.addItem(withTitle: "Usage…", action: #selector(SessionsWindow.openUsage), keyEquivalent: "")
+    toolsMenu.addItem(
+        withTitle: "Format Problems…", action: #selector(SessionsWindow.openFormatProblems), keyEquivalent: "")
+    toolsMenu.addItem(withTitle: "Leaderboard…", action: #selector(SessionsWindow.openLeaderboard), keyEquivalent: "l")
+    toolsMenu.addItem(withTitle: "Agent Durations…", action: #selector(SessionsWindow.openDurations), keyEquivalent: "")
+    toolsMenu.addItem(.separator())
+    toolsMenu.addItem(
+        withTitle: "New Session Shortcut…", action: #selector(SessionsWindow.openShortcutSettings),
+        keyEquivalent: "")
+    toolsMenu.addItem(
+        withTitle: "Show Sessions Shortcuts…", action: #selector(SessionsWindow.openListShortcutSettings),
+        keyEquivalent: "")
+    toolsItem.submenu = toolsMenu
+    main.addItem(toolsItem)
 
     let guardsItem = NSMenuItem()
     let guardsMenu = NSMenu(title: "Guards")
