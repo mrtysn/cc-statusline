@@ -9670,6 +9670,29 @@ final class SessionsWindow: NSWindowController, NSTableViewDataSource, NSTableVi
         }
     }
 
+    /// Force Restart iTerm2 Now: the force restart in one click, with no question. A fresh save of the
+    /// tabs when iTerm answers, the automatic save when it does not.
+    @objc func forceRestartITermNow() {
+        note("Force restarting iTerm2", seconds: 20)
+        let seen = seenSessions()
+        let names = tmuxSessionNames()
+        let report = { (message: String, seconds: Double) in DispatchQueue.main.async { [weak self] in self?.note(message, seconds: seconds) } }
+        itermTabsQueue.async {
+            var record: SavedTabs? = nil
+            if runningITermPid() != nil, itermAnswersWithin(3) { record = saveITermTabs(seen: seen).record }
+            guard let saved = record ?? forceRestartRecord() else {
+                DispatchQueue.main.async { [weak self] in
+                    self?.tellSheet("iTerm2 was not restarted", "No save of iTerm2's tabs exists to bring back")
+                }
+                return
+            }
+            let sessions = Set(saved.windows.flatMap(\.tabs).compactMap(\.session))
+            let result = runITermRestart(sessions: sessions, force: true, liveITermRestartSteps(seen: seen, report: report, names: names))
+            let lines = result.components(separatedBy: "\n")
+            DispatchQueue.main.async { [weak self] in self?.tellSheet("iTerm2 force restart", lines[0], lines: Array(lines.dropFirst())) }
+        }
+    }
+
     /// Answers whether a session's transcript is still on disk. A transcript deleted after the session
     /// ended leaves its record behind, and `claude --resume` then refuses the id.
     private func transcriptChecker() -> (String) -> Bool {
@@ -11546,6 +11569,9 @@ func buildMenu() {
         keyEquivalent: "")
     sessionMenu.addItem(
         withTitle: "Restart iTerm2, Keep Tabs…", action: #selector(SessionsWindow.restartITermKeepTabs),
+        keyEquivalent: "")
+    sessionMenu.addItem(
+        withTitle: "Force Restart iTerm2 Now", action: #selector(SessionsWindow.forceRestartITermNow),
         keyEquivalent: "")
     sessionMenu.addItem(.separator())
     sessionMenu.addItem(withTitle: "Repo Tags…", action: #selector(SessionsWindow.openRepoTags), keyEquivalent: "")
