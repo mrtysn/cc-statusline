@@ -654,21 +654,27 @@ struct ITermRestartSteps {
     var detachClients: ([String]) -> Void = { _ in }
     var terminateITerm: (pid_t, Bool) -> Void = { _, _ in }
     var hangUpTabs: ([String]) -> [String] = { _ in [] }
+    /// After a force restart's restore: the ttys of iTerm's sessions once it answers (the windows it
+    /// opened by itself at launch), and closing those of them that hold nothing but an idle shell.
+    var itermTtys: () -> [String] = { [] }
+    var closeIdleShells: ([String]) -> [String] = { _ in [] }
 }
 
-/// What a force restart does with one tmux tab's tty, from `ps -o pid=,comm=` on it: the login
-/// process to hang up when nothing but login, shells, clo's zsh, gitstatusd and the tmux client
-/// runs there; otherwise the programs that keep the tab, which is left alone.
+/// What a force restart does with one tmux tab's tty, from `ps -o pid=,comm=` on it: the process
+/// to hang up when nothing but login, shells, clo's zsh, gitstatusd and the tmux client runs there
+/// (login, or the first shell of a tab a restore opened with a command and no login); otherwise
+/// the programs that keep the tab, which is left alone.
 func tabHangUp(_ ps: String) -> (login: Int32?, others: [String]) {
-    var login: Int32? = nil, others: [String] = []
+    var login: Int32? = nil, shell: Int32? = nil, others: [String] = []
     for line in ps.split(separator: "\n") {
         let parts = line.trimmingCharacters(in: .whitespaces).split(separator: " ", maxSplits: 1).map(String.init)
         guard parts.count == 2, let pid = Int32(parts[0]) else { continue }
         let name = (parts[1].trimmingCharacters(in: .whitespaces) as NSString).lastPathComponent
         if name == "login" { login = pid }
-        else if !(name == "zsh" || name == "-zsh" || name == "tmux" || name.hasPrefix("gitstatusd")) { others.append(name) }
+        else if name == "zsh" || name == "-zsh" { if shell == nil { shell = pid } }
+        else if !(name == "tmux" || name.hasPrefix("gitstatusd")) { others.append(name) }
     }
-    return (others.isEmpty ? login : nil, others)
+    return (others.isEmpty ? login ?? shell : nil, others)
 }
 
 /// Quits iTerm, waits for that copy to exit and for tmux to drop its clients, checks the saved
@@ -732,7 +738,14 @@ func runITermRestart(sessions: Set<String>, force: Bool = false, _ steps: ITermR
         if !answers { steps.pause(1) }
     }
     if !answers { return stop("iTerm2 did not answer after reopening; run Restore iTerm Tabs once it is up") }
-    return ([steps.restore()] + notes).joined(separator: "\n")
+    let opened = force ? steps.itermTtys() : []
+    let restored = steps.restore()
+    if force {
+        let closed = steps.closeIdleShells(opened)
+        closed.forEach { steps.log("restart-iterm: \($0)") }
+        notes += closed
+    }
+    return ([restored] + notes).joined(separator: "\n")
 }
 
 /// Whether iTerm answers an Apple event within `seconds`. Never launches iTerm.
@@ -1189,7 +1202,20 @@ func liveITermRestartSteps(seen: [SeenSession], report: @escaping (String, Doubl
                 let name = (tty as NSString).lastPathComponent
                 let (login, others) = tabHangUp(commandOutput("/bin/ps", ["-t", name, "-o", "pid=,comm="]))
                 if let login = login, kill(login, SIGHUP) == 0 { return "hung up \(name)" }
-                return "left \(name) open: it runs \(others.isEmpty ? "no login process" : others.joined(separator: ", "))"
+                return "left \(name) open: it runs \(others.isEmpty ? "no shell" : others.joined(separator: ", "))"
+            }
+        },
+        itermTtys: {
+            let out = runScript("tell application id \"\(itermBundleId)\" to tty of sessions of tabs of windows", label: "restart-iterm: ttys")
+            return out.components(separatedBy: CharacterSet(charactersIn: ", {}\n")).filter { $0.hasPrefix("/dev/tty") }
+        },
+        closeIdleShells: { ttys in
+            ttys.compactMap { tty in
+                let name = (tty as NSString).lastPathComponent
+                let ps = commandOutput("/bin/ps", ["-t", name, "-o", "pid=,comm="])
+                let (leader, others) = tabHangUp(ps)
+                guard let leader = leader, others.isEmpty, !ps.contains("tmux") else { return nil }
+                return kill(leader, SIGHUP) == 0 ? "closed \(name): iTerm opened it at launch, an empty shell" : nil
             }
         })
 }
@@ -1362,22 +1388,27 @@ func itermTabsProblems() -> [String] {
             controlClientTtys: { ["/dev/ttys008"] },
             detachClients: { calls.append("detach \($0.joined())") },
             terminateITerm: { _, hard in calls.append(hard ? "kill" : "term"); if endsOn == hard { pid = nil } },
-            hangUpTabs: { calls.append("hangup \($0.joined())"); return ["hung up ttys008"] })
+            hangUpTabs: { calls.append("hangup \($0.joined())"); return ["hung up ttys008"] },
+            itermTtys: { calls.append("ttys"); return ["/dev/ttys001"] },
+            closeIdleShells: { calls.append("close \($0.joined())"); return ["closed ttys001"] })
         let result = runITermRestart(sessions: ["a"], force: true, steps)
         return (calls, result)
     }
     let forced = force(endsOn: false)
-    if forced.calls != ["detach /dev/ttys008", "term", "hangup /dev/ttys008", "launch", "restore"] || !forced.result.contains("hung up ttys008") {
+    if forced.calls != ["detach /dev/ttys008", "term", "hangup /dev/ttys008", "launch", "ttys", "restore", "close /dev/ttys001"]
+        || !forced.result.contains("hung up ttys008") || !forced.result.contains("closed ttys001") {
         problems.append("force restart order was \(forced.calls), said \(forced.result)")
     }
     let killed = force(endsOn: true)
-    if killed.calls != ["detach /dev/ttys008", "term", "kill", "hangup /dev/ttys008", "launch", "restore"] { problems.append("force restart did not escalate to SIGKILL: \(killed.calls)") }
+    if killed.calls != ["detach /dev/ttys008", "term", "kill", "hangup /dev/ttys008", "launch", "ttys", "restore", "close /dev/ttys001"] { problems.append("force restart did not escalate to SIGKILL: \(killed.calls)") }
     let unkillable = force(endsOn: nil)
     if unkillable.calls.contains("hangup /dev/ttys008") || unkillable.calls.contains("restore") { problems.append("force restart went on with iTerm still running: \(unkillable.calls)") }
 
     // Which tabs a force restart hangs up.
     let quiet = tabHangUp("  45999 /usr/bin/login\n 46001 -zsh\n 46012 -zsh\n 46167 /opt/homebrew/x/gitstatusd-darwin-arm64\n 46544 /bin/zsh\n 46546 tmux\n")
     if quiet.login != 45999 || !quiet.others.isEmpty { problems.append("a tmux tab with only its shells was not hung up: \(quiet)") }
+    let restoredTab = tabHangUp(" 55155 /bin/zsh\n 55169 tmux\n")
+    if restoredTab.login != 55155 || !restoredTab.others.isEmpty { problems.append("a restored tmux tab with no login was not hung up: \(restoredTab)") }
     let busy = tabHangUp(" 1 /usr/bin/login\n 2 -zsh\n 3 vim\n")
     if busy.login != nil || busy.others != ["vim"] { problems.append("a tab running vim would be hung up: \(busy)") }
     return problems
