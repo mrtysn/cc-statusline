@@ -688,6 +688,7 @@ func tabHangUp(_ ps: String) -> (login: Int32?, others: [String]) {
 /// tabs back as blank ones.
 @discardableResult
 func runITermRestart(sessions: Set<String>, force: Bool = false, _ steps: ITermRestartSteps) -> String {
+    busyJobs.begin("iTerm restart"); defer { busyJobs.end("iTerm restart") }
     func stop(_ message: String) -> String { steps.log("restart-iterm: \(message)"); steps.report(message, 30); return message }
     var notes: [String] = []
     if force, let old = steps.itermPid() {
@@ -1137,6 +1138,7 @@ func prepareITermRestore(seen: [SeenSession]) -> (restore: PreparedRestore?, why
 
 /// Runs a prepared restore. Once every tab is back, the record is released to the automatic save.
 func performITermRestore(_ prepared: PreparedRestore, report: @escaping (String, Double) -> Void, names: [String: String] = [:]) -> RestoreResult {
+    busyJobs.begin("iTerm restore"); defer { busyJobs.end("iTerm restore") }
     let result = runTabRestore(prepared.plan, liveTabRestoreSteps(report: report, names: names))
     var record = prepared.record
     record.released = result.complete
