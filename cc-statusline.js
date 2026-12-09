@@ -21,6 +21,7 @@ const {
   unlinkSync,
   utimesSync,
   writeFileSync,
+  writeSync,
 } = require('fs');
 const { homedir, tmpdir } = require('os');
 const { dirname, isAbsolute, join } = require('path');
@@ -974,7 +975,72 @@ const TOPIC_SYSTEM_PROMPT =
   `at most ${TOPIC_TARGET_CHARS} characters, lowercase unless a proper noun, no punctuation or quotes. ` +
   'Favour the most recent work over the opening request.';
 
-function runHaiku(excerpt) {
+// The shared headless-call spend ledger (README, "Headless spend ledger"): one JSON line per
+// `claude -p` call, appended by every tool that makes one. Never in the cache folder, which may be wiped.
+function headlessLedgerPath() {
+  if (process.env.CLAUDE_HEADLESS_SPEND_LEDGER) return process.env.CLAUDE_HEADLESS_SPEND_LEDGER;
+  return join(process.env.XDG_STATE_HOME || join(homedir(), '.local', 'state'), 'claude-headless', 'spend.jsonl');
+}
+
+// The line for one call's JSON result. Pure, so the leaderboard test can build fixtures with it.
+function headlessSpendLine(payload, { tool, repo = 'cc-statusline', item = '', model = '', started = Date.now() }) {
+  const usage = payload.usage ?? {};
+  const best = Object.entries(payload.modelUsage ?? {}).sort((a, c) => (c[1]?.costUSD ?? 0) - (a[1]?.costUSD ?? 0))[0];
+  const num = (n) => (Number.isFinite(n) ? n : 0);
+  const entry = {
+    v: 1,
+    at: new Date().toISOString(),
+    tool,
+    repo,
+    item: String(item).slice(0, 200),
+    model: best ? best[0] : model,
+    cost_usd: Number.isFinite(payload.total_cost_usd) ? payload.total_cost_usd : null,
+    tokens: {
+      input: num(usage.input_tokens),
+      cache_write: num(usage.cache_creation_input_tokens),
+      cache_write_1h: num(usage.cache_creation?.ephemeral_1h_input_tokens),
+      cache_read: num(usage.cache_read_input_tokens),
+      output: num(usage.output_tokens),
+      thinking: num(usage.output_tokens_details?.thinking_tokens),
+    },
+    ms: Math.round(num(payload.duration_ms) || Date.now() - started),
+    ok: !payload.is_error,
+    session_id: payload.session_id ?? null,
+  };
+  // The whole line stays under 1 KB so one O_APPEND write lands whole; the item is cut first.
+  let line = JSON.stringify(entry) + '\n';
+  while (Buffer.byteLength(line) > 1024 && entry.item.length > 0) {
+    entry.item = entry.item.slice(0, Math.max(0, entry.item.length - 50));
+    line = JSON.stringify(entry) + '\n';
+  }
+  return line;
+}
+
+let ledgerWarned = false;
+// A write never breaks the caller: any failure is one stderr line per process.
+function recordHeadlessSpend(payload, opts) {
+  try {
+    const file = headlessLedgerPath();
+    try {
+      mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
+      const fd = openSync(file, 'a', 0o600);
+      try {
+        writeSync(fd, headlessSpendLine(payload, opts));
+      } finally {
+        closeSync(fd);
+      }
+    } catch (err) {
+      throw new Error(`${err.message} (${file})`);
+    }
+  } catch (err) {
+    if (!ledgerWarned) {
+      ledgerWarned = true;
+      process.stderr.write(`spend ledger: ${err.message}\n`);
+    }
+  }
+}
+
+function runHaiku(excerpt, sessionId = '') {
   // Settings sources are skipped so the child runs none of the user's hooks or
   // status line, and it keeps no transcript of its own. Claude Code's default
   // system prompt is ~6k tokens and Haiku thinks by default; both are replaced
@@ -983,23 +1049,48 @@ function runHaiku(excerpt) {
   for (const key of Object.keys(env)) {
     if (key === 'CLAUDECODE' || key.startsWith('CLAUDE_CODE_')) delete env[key];
   }
-  return execFileSync(
-    'claude',
-    [
-      '-p',
-      '--model',
-      'haiku',
-      '--system-prompt',
-      TOPIC_SYSTEM_PROMPT,
-      '--no-session-persistence',
-      '--setting-sources',
-      '',
-      '--tools',
-      '',
-      '--strict-mcp-config',
-    ],
-    { input: excerpt, encoding: 'utf8', env, cwd: tmpdir(), stdio: ['pipe', 'pipe', 'ignore'], timeout: 60000 }
-  );
+  const started = Date.now();
+  let stdout;
+  try {
+    stdout = execFileSync(
+      'claude',
+      [
+        '-p',
+        '--model',
+        'haiku',
+        '--output-format',
+        'json',
+        '--system-prompt',
+        TOPIC_SYSTEM_PROMPT,
+        '--no-session-persistence',
+        '--setting-sources',
+        '',
+        '--tools',
+        '',
+        '--strict-mcp-config',
+      ],
+      { input: excerpt, encoding: 'utf8', env, cwd: tmpdir(), stdio: ['pipe', 'pipe', 'ignore'], timeout: 60000 }
+    );
+  } catch (err) {
+    // A call that exited non-zero may still have printed its result, and cost money.
+    stdout = typeof err.stdout === 'string' ? err.stdout : '';
+    let failed;
+    try {
+      failed = JSON.parse(stdout);
+    } catch {}
+    if (failed && typeof failed === 'object') recordHeadlessSpend(failed, { tool: 'cc-statusline-topic', item: sessionId, model: 'haiku', started });
+    throw err;
+  }
+  let payload;
+  try {
+    payload = JSON.parse(stdout);
+  } catch {
+    throw new Error('claude printed no JSON');
+  }
+  // Recorded before the error check: a call that answered with an error still cost money.
+  recordHeadlessSpend(payload, { tool: 'cc-statusline-topic', item: sessionId, model: 'haiku', started });
+  if (payload.is_error) throw new Error(String(payload.result || 'claude reported an error').split('\n')[0]);
+  return typeof payload.result === 'string' ? payload.result : '';
 }
 
 function pruneTopics() {
@@ -1031,7 +1122,7 @@ function refreshTopic(sessionId, transcriptPath) {
       next.awaiting_reply = true;
       throw null;
     }
-    const topic = cleanTopic(runHaiku(`<excerpt>\n${excerpt.text}\n</excerpt>`).split('\n').find((l) => l.trim()));
+    const topic = cleanTopic(runHaiku(`<excerpt>\n${excerpt.text}\n</excerpt>`, sessionId).split('\n').find((l) => l.trim()));
     if (!topic) throw new Error('empty reply');
     next.topic = topic;
   } catch (err) {

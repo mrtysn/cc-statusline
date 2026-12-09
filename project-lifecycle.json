@@ -13,5 +13,6 @@
       "CCStatuslineRepo": "{repo}"
     }
   },
-  "test": [{"name": "self-test", "run": ["{binary}"], "env": {"CC_SESSIONS_SELFTEST": "1"}}]
+  "test": [{"name": "self-test", "run": ["{binary}"], "env": {"CC_SESSIONS_SELFTEST": "1"}},
+           {"name": "headless-ledger", "run": ["{repo}/scripts/test-headless-ledger.zsh"]}]
 }

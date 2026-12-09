@@ -137,6 +137,35 @@ Amounts are dollars at Anthropic's list price, per message by its model: cache w
 
 The weekly cap in the footer of This week is dollars spent per percentage point between two readings of `quota-readings.jsonl`, not one reading over the window's start: an early reset granted on claude.ai makes the percentage fall mid-week, which breaks the one-point sum. Readings come from the usage endpoint, not from the status line: a session that has not redrawn since a reset still reports the old percentage, so sessions disagree. Readings are paired once they are 3 points apart, since the percentage moves in whole steps; a fall in the percentage starts the pairing over from that reading, while the week itself stays the quota's. Until two such readings exist the footer says `calibrating`.
 
+## Headless spend ledger
+
+Every headless `claude -p` call, from any tool on the machine, appends one line to a shared ledger. This repo owns the format, as it owns `leaderboard.json`: the Leaderboard reads it, and each writer (this repo's JavaScript and Swift, link-keeper's Python tools) implements the contract below in its own language.
+
+**Where:** `$CLAUDE_HEADLESS_SPEND_LEDGER` if set (tests), else `${XDG_STATE_HOME:-~/.local/state}/claude-headless/spend.jsonl`. The folder is made `0700` and the file `0600`; nothing in it leaves the machine.
+
+**Line (v1), one JSON object per line:**
+
+| Field | From | Rule |
+|---|---|---|
+| `v` | constant | `1`; a reader skips a line with a higher `v` it does not know, and counts it |
+| `at` | clock at the end of the call | ISO 8601 UTC with milliseconds |
+| `tool` | the caller | short kebab name: `extract-reel-resources`, `extract-link-knowledge`, `agent-tag`, `cc-statusline-topic`, `cc-sessions-relay` |
+| `repo` | the caller | the owning repo's name |
+| `item` | the caller | what the call was about, at most 200 characters (a pack name, a URL, `12 links`, a session id). Never prompt text, never a secret |
+| `model` | `modelUsage` | the key with the largest `costUSD`; the requested alias if `modelUsage` is absent |
+| `cost_usd` | `total_cost_usd` | Claude Code's own figure for the call; `null` if absent |
+| `tokens` | `usage` | `input`, `cache_write`, `cache_write_1h`, `cache_read`, `output`, `thinking` (from `input_tokens`, `cache_creation_input_tokens`, `cache_creation.ephemeral_1h_input_tokens`, `cache_read_input_tokens`, `output_tokens`, `output_tokens_details.thinking_tokens`); a missing one is 0 |
+| `ms` | `duration_ms`, else wall clock | integer |
+| `ok` | `!is_error` | a call that answered with an error still cost money and is recorded |
+| `session_id` | `session_id` | lets a reader drop a call a transcript also holds |
+
+- A line is written only for a call run with `--no-session-persistence`, which leaves no transcript. A call whose stdout is not JSON (claude missing, crashed, timed out) writes nothing.
+- The whole line is capped at 1024 bytes, the item cut first. Each writer opens with `O_APPEND` and writes the line in one `write`, with no lock, so concurrent lines do not interleave.
+- A write never breaks the caller: any failure is one stderr line (`spend ledger: <reason> (<path>)`) per process, and the call's answer is returned as before. The record step runs before the `is_error` check.
+- Readers skip and count an unparsable line or a final line with no newline. There is no rotation.
+
+Writers here: `runHaiku` in `cc-statusline.js` (the topic calls, `cc-statusline-topic`, item the session id) and the Send Message relay in `src/main.swift` (`cc-sessions-relay`). Tests: `scripts/test-headless-ledger.zsh`.
+
 ## Agent durations
 
 Session ▸ Agent Durations… opens a window over what agents-shared's `record-agent-durations` job measures (`src/Durations.swift`). The app computes no forecast: the job writes `view.json` to `${XDG_STATE_HOME:-~/.local/state}/agents-shared/agent-durations/` every 10 minutes, and the window draws it.
