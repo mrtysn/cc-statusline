@@ -12,7 +12,7 @@ app that lists every live session (`src/main.swift`). `README.md` describes both
   build, so never quit, kill or open it yourself and never ask the user to. An install replaces the
   bundle under a running copy, which macOS refuses Apple events (-1743) until it is reopened. On
   its 30-second tick that copy relaunches once nothing would be cut short and the owner is not
-  using it (`relaunchBlocker`: no long job, sheet, dialog or menu, no click or key in the last
+  using it (`SelfRelaunch` in MacAppBase: no long job, sheet, dialog or menu, no click or key in the last
   minute), into the background with no focus. `~/Library/Logs/cc-sessions.log` shows
   `relaunch after a reinstall waits: <why>`, then `relaunched after a reinstall`; report which.
   A running copy built before commit 88273b2 has no self-relaunch: the log shows neither line and

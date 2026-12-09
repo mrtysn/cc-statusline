@@ -25,17 +25,9 @@ let home = fm.homeDirectoryForCurrentUser
 
 /// Which file a path holds: an install that writes a new executable, at the same path or not,
 /// changes its inode or its modification date.
-struct FileIdentity: Equatable {
-    let inode: UInt64
-    let modified: Date
-}
+typealias FileIdentity = SelfRelaunch.FileIdentity
 
-func fileIdentity(_ path: String) -> FileIdentity? {
-    guard let attributes = try? fm.attributesOfItem(atPath: path),
-          let inode = (attributes[.systemFileNumber] as? NSNumber)?.uint64Value,
-          let modified = attributes[.modificationDate] as? Date else { return nil }
-    return FileIdentity(inode: inode, modified: modified)
-}
+func fileIdentity(_ path: String) -> FileIdentity? { FileIdentity(path: path) }
 
 /// The executable this process started from, read before anything else runs: `replacedBundle`
 /// compares it with what is on disk now.
@@ -3937,63 +3929,13 @@ let busyJobs = BusyJobs()
 let relaunchedWindowShown: Bool? = CommandLine.arguments.contains("--relaunched-shown") ? true
     : CommandLine.arguments.contains("--relaunched-hidden") ? false : nil
 
-/// The owner's last click or key in this app, and whether a menu of it is open: read by the
-/// self-relaunch, so it never pulls the app out from under someone using it.
-final class OwnerActivity: @unchecked Sendable {
-    static let shared = OwnerActivity()
-    var lastInput = Date()
-    var openMenus = 0
-    func start() {
-        NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .leftMouseDown, .rightMouseDown, .scrollWheel]) { event in
-            OwnerActivity.shared.lastInput = Date()
-            return event
-        }
-        let center = NotificationCenter.default
-        center.addObserver(forName: NSMenu.didBeginTrackingNotification, object: nil, queue: .main) { _ in
-            OwnerActivity.shared.openMenus += 1
-        }
-        center.addObserver(forName: NSMenu.didEndTrackingNotification, object: nil, queue: .main) { _ in
-            OwnerActivity.shared.openMenus = max(0, OwnerActivity.shared.openMenus - 1)
-            OwnerActivity.shared.lastInput = Date()
-        }
-    }
-}
-
-/// What the 30-second tick knows when it decides whether a reinstalled copy may relaunch itself.
-struct RelaunchState {
-    var replaced: Bool
-    var busy: [String]
-    var sheetOrModal: Bool
-    var menuOpen: Bool
-    var secondsSinceInput: Double
-}
-
-/// Why a reinstalled copy must not relaunch yet, or nil when it may: not replaced, a long job
-/// running, a sheet, dialog or menu open, or the owner's last click or key in the app under a minute ago.
-func relaunchBlocker(_ state: RelaunchState) -> String? {
-    if !state.replaced { return "not reinstalled" }
-    if !state.busy.isEmpty { return "running: " + state.busy.joined(separator: ", ") }
-    if state.sheetOrModal { return "a sheet or dialog is open" }
-    if state.menuOpen { return "a menu is open" }
-    if state.secondsSinceInput < 60 { return "in use" }
-    return nil
-}
-
-/// The bundle the new build was installed at: the running path, less the `.previous` an install
-/// swaps the old bundle aside as.
-func relaunchTarget(_ bundlePath: String) -> String {
-    bundlePath.hasSuffix(".previous") ? String(bundlePath.dropLast(".previous".count)) : bundlePath
-}
-
 /// Whether the app at this path is a copy a reinstall has replaced, which macOS refuses Apple events
 /// whatever the Automation grant says. An install may swap the old bundle aside as `.previous`,
 /// delete it, or write the new one over it at the same path; the last is caught only by the
 /// executable no longer being the file this process started from.
 func replacedBundle(at path: String, executable: String? = Bundle.main.executablePath,
                     launched: FileIdentity? = launchedExecutable) -> Bool {
-    if path.hasSuffix(".previous") || !fm.fileExists(atPath: path) { return true }
-    guard let executable, let launched else { return false }
-    return fileIdentity(executable) != launched
+    SelfRelaunch.isReplaced(bundlePath: path, executable: executable, launched: launched)
 }
 
 /// Runs an AppleScript and returns what it printed. Apple Events can be refused
@@ -8061,19 +8003,6 @@ final class SessionsWindow: NSWindowController, NSTableViewDataSource, NSTableVi
             || replacedBundle(at: NSHomeDirectory()) {
             problems.append("replacedBundle misjudges a swapped-aside, a missing or an existing bundle")
         }
-        // The self-relaunch after a reinstall: only a replaced copy, only when idle, at the new bundle.
-        let idle = RelaunchState(replaced: true, busy: [], sheetOrModal: false, menuOpen: false, secondsSinceInput: 120)
-        var blocked = idle; blocked.busy = ["iTerm restart"]
-        var typing = idle; typing.secondsSinceInput = 5
-        var menu = idle; menu.menuOpen = true
-        var fresh = idle; fresh.replaced = false
-        if relaunchBlocker(idle) != nil || relaunchBlocker(blocked) == nil || relaunchBlocker(typing) == nil
-            || relaunchBlocker(menu) == nil || relaunchBlocker(fresh) == nil {
-            problems.append("the self-relaunch would run at the wrong time")
-        }
-        if relaunchTarget("/A/CC Sessions.app.previous") != "/A/CC Sessions.app" || relaunchTarget("/A/CC Sessions.app") != "/A/CC Sessions.app" {
-            problems.append("the self-relaunch opens the wrong bundle")
-        }
         let jobs = BusyJobs(); jobs.begin("a"); jobs.begin("a"); jobs.end("a")
         if jobs.running != ["a"] { problems.append("busy jobs miscount") }
         jobs.end("a"); jobs.end("a")
@@ -8743,7 +8672,6 @@ final class SessionsWindow: NSWindowController, NSTableViewDataSource, NSTableVi
             self?.reload()
             self?.pollDetachedPanes()
             self?.autosaveTabs()
-            self?.relaunchIfReinstalled()
             // The account's quotas, so a reset made on claude.ai reaches the bar with no
             // session redrawing: the script gates it to one request per five minutes.
             DispatchQueue.global(qos: .utility).async { refreshUsageOnce() }
@@ -9671,36 +9599,6 @@ final class SessionsWindow: NSWindowController, NSTableViewDataSource, NSTableVi
             renewStatusCookieIfNeeded(checkedPid: &self.statusCookiePid)
             DispatchQueue.main.async { self.autosaveState = state; self.autosaveQueued = false }
         }
-    }
-
-    private var relaunchWaitLogged: String?
-
-    /// The 30-second tick: a copy a reinstall replaced reopens itself from the new build once
-    /// nothing would be cut short and the owner is not using it (relaunchBlocker). A helper waits
-    /// for this process to exit before opening the new one, so two copies never run together.
-    private func relaunchIfReinstalled() {
-        let bundle = Bundle.main.bundlePath
-        let state = RelaunchState(
-            replaced: replacedBundle(at: bundle), busy: busyJobs.running,
-            sheetOrModal: NSApp.modalWindow != nil || NSApp.windows.contains { $0.attachedSheet != nil },
-            menuOpen: OwnerActivity.shared.openMenus > 0,
-            secondsSinceInput: Date().timeIntervalSince(OwnerActivity.shared.lastInput))
-        if let why = relaunchBlocker(state) {
-            if state.replaced, why != relaunchWaitLogged { log("relaunch after a reinstall waits: \(why)"); relaunchWaitLogged = why }
-            return
-        }
-        let target = relaunchTarget(bundle)
-        guard fm.fileExists(atPath: target) else {
-            if relaunchWaitLogged != "missing" { log("relaunch after a reinstall waits: no app at \(target)"); relaunchWaitLogged = "missing" }
-            return
-        }
-        let helper = Process()
-        helper.executableURL = URL(fileURLWithPath: "/bin/sh")
-        helper.arguments = ["-c", "while kill -0 \"$1\" 2>/dev/null; do sleep 0.2; done; exec /usr/bin/open -g \"$2\" --args \"$3\"",
-                            "sh", String(getpid()), target, window?.isVisible == true ? "--relaunched-shown" : "--relaunched-hidden"]
-        do { try helper.run() } catch { log("relaunch after a reinstall failed to start its helper: \(error)"); return }
-        log("relaunching after a reinstall: pid \(getpid()) exits, \(target) opens")
-        NSApp.terminate(nil)
     }
 
     @objc private func macWillPowerOff() {
@@ -11468,7 +11366,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         replaceOlderCopies()
         NSApp.setActivationPolicy(.regular)
         buildMenu()
-        OwnerActivity.shared.start()
+        SelfRelaunch.start(busy: { busyJobs.running },
+                           arguments: { [weak self] in [self?.controller?.window?.isVisible == true ? "--relaunched-shown" : "--relaunched-hidden"] },
+                           log: { log($0) })
         controller = SessionsWindow()
         // A copy that relaunched itself after a reinstall comes back behind the owner's work, its
         // window shown only if the old copy's was, and takes no focus.
