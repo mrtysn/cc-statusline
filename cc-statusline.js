@@ -1910,12 +1910,19 @@ async function refreshLeaderboard() {
       // for that family: the costliest in the transcript days, else the latest the ledger itself holds.
       const spent = {};
       for (const d of out.days ?? []) for (const [m, c] of Object.entries(d.models ?? {})) spent[m] = (spent[m] ?? 0) + c;
+      // An empty or missing model is its own bucket and never folds. Each alias is resolved once per rebuild.
+      const fullNames = new Map();
       const full = (m) => {
-        if (typeof m !== 'string' || /\d/.test(m) || m.startsWith('claude-')) return m;
-        const own = Object.keys(spent).filter((k) => k.includes(m)).sort((a, c) => spent[c] - spent[a])[0];
-        if (own) return own;
-        const named = found.kept.filter((l) => typeof l.model === 'string' && l.model.startsWith('claude-') && l.model.includes(m));
-        return named.length ? named.reduce((a, c) => (c.ms_at > a.ms_at ? c : a)).model : m;
+        if (typeof m !== 'string' || !m.trim()) return 'unknown';
+        if (/\d/.test(m) || m.startsWith('claude-')) return m;
+        if (fullNames.has(m)) return fullNames.get(m);
+        let name = Object.keys(spent).filter((k) => k.includes(m)).sort((a, c) => spent[c] - spent[a])[0];
+        if (!name) {
+          const named = found.kept.filter((l) => typeof l.model === 'string' && l.model.startsWith('claude-') && l.model.includes(m));
+          name = named.length ? named.reduce((a, c) => (c.ms_at > a.ms_at ? c : a)).model : m;
+        }
+        fullNames.set(m, name);
+        return name;
       };
       const days = (out.days ?? []).map((d) => {
         const models = { ...(d.models ?? {}) };

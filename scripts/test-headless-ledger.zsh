@@ -134,5 +134,30 @@ lb.read_at = 1; fs.writeFileSync(f, JSON.stringify(lb));' && ok=1 || ok=0
   check "kept all-time view, old format, rebuild $round: ledger counted once, alias folded" $ok
 done
 
+# (e) a ledger line with an empty model stays its own "unknown" bucket (never folds into the costliest
+# model), and 20000 alias lines with no full name anywhere rebuild fast (the lookup is memoised).
+export CC_STATUSLINE_CACHE_DIR=$work/empty CLAUDE_HEADLESS_SPEND_LEDGER=$work/empty-ledger.jsonl
+mkdir -p $CC_STATUSLINE_CACHE_DIR
+node -e '
+const now = Number(process.env.NOW), day = 86400000, fs = require("fs");
+const iso = (ms) => new Date(ms).toISOString();
+const line = (model, i, cost) => JSON.stringify({ v: 1, at: iso(now - 3 * day), tool: "t", repo: "r", item: "i", model, cost_usd: cost, tokens: {}, ms: 1, ok: true, session_id: "e" + i });
+const rows = [line("", 0, 0.5)];
+for (let i = 1; i <= 20000; i++) rows.push(line("zzz", i, 0.0001));
+fs.writeFileSync(process.env.CLAUDE_HEADLESS_SPEND_LEDGER, rows.join("\n") + "\n");'
+zmodload zsh/datetime
+start=$EPOCHREALTIME
+node $script refresh-leaderboard
+elapsed=$(( EPOCHREALTIME - start ))
+node -e '
+const lb = JSON.parse(require("fs").readFileSync(process.env.CC_STATUSLINE_CACHE_DIR + "/leaderboard.json", "utf8"));
+const m = lb.views.week.daily.map((d) => d.models).find((x) => x && x.unknown) ?? {};
+const bad = [];
+if (lb.error) bad.push("error " + lb.error);
+if (Math.abs((m.unknown ?? 0) - 0.5) > 1e-9) bad.push("unknown bucket " + JSON.stringify(m));
+if (bad.length) { console.error(bad.join("\n")); process.exit(1); }' && ok=1 || ok=0
+check "empty ledger model stays its own bucket" $ok
+check "20000 alias lines rebuild fast (took ${elapsed}s)" $(( elapsed < 1.0 ))
+
 (( failures == 0 )) || { print -- "$failures failed"; exit 1; }
 print -- "all passed"
