@@ -3755,6 +3755,125 @@ func relayEnding(_ event: [String: Any]) -> String {
     return String(((event["is_error"] as? Bool == true ? "claude failed: " : "the relay replied: ") + line).prefix(80))
 }
 
+/// The shared headless spend ledger (README, "Headless spend ledger"): where a line goes. The same
+/// derivation as cc-statusline.js's `headlessLedgerPath`; nothing machine-specific is committed.
+func headlessLedgerPath() -> String {
+    let env = ProcessInfo.processInfo.environment
+    if let set = env["CLAUDE_HEADLESS_SPEND_LEDGER"], !set.isEmpty { return set }
+    let state = env["XDG_STATE_HOME"].flatMap { $0.isEmpty ? nil : $0 }
+        ?? NSHomeDirectory() + "/.local/state"
+    return state + "/claude-headless/spend.jsonl"
+}
+
+private var headlessLedgerWarned = false
+
+/// One ledger line for a headless call's `result` event, or nil when it cannot be built. Under 1 KB:
+/// the item is cut first, so one `O_APPEND` write lands whole.
+func headlessSpendLine(_ event: [String: Any], tool: String, repo: String, item: String, model: String,
+                       started: Date) -> Data? {
+    func number(_ value: Any?) -> Double { (value as? NSNumber)?.doubleValue ?? 0 }
+    let usage = event["usage"] as? [String: Any] ?? [:]
+    let cache = usage["cache_creation"] as? [String: Any] ?? [:]
+    let details = usage["output_tokens_details"] as? [String: Any] ?? [:]
+    let used = event["modelUsage"] as? [String: Any] ?? [:]
+    let best = used.max { number(($0.value as? [String: Any])?["costUSD"]) < number(($1.value as? [String: Any])?["costUSD"]) }
+    let stamp = ISO8601DateFormatter()
+    stamp.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+    var entry: [String: Any] = [
+        "v": 1, "at": stamp.string(from: Date()), "tool": tool, "repo": repo, "item": String(item.prefix(200)),
+        "model": best?.key ?? model,
+        "cost_usd": (event["total_cost_usd"] as? NSNumber).map { $0.doubleValue as Any } ?? NSNull(),
+        "tokens": [
+            "input": Int(number(usage["input_tokens"])), "cache_write": Int(number(usage["cache_creation_input_tokens"])),
+            "cache_write_1h": Int(number(cache["ephemeral_1h_input_tokens"])),
+            "cache_read": Int(number(usage["cache_read_input_tokens"])), "output": Int(number(usage["output_tokens"])),
+            "thinking": Int(number(details["thinking_tokens"])),
+        ],
+        "ms": Int(number(event["duration_ms"]) > 0 ? number(event["duration_ms"]) : Date().timeIntervalSince(started) * 1000),
+        "ok": event["is_error"] as? Bool != true,
+        "session_id": event["session_id"] as? String ?? NSNull(),
+    ]
+    while true {
+        guard var data = try? JSONSerialization.data(withJSONObject: entry) else { return nil }
+        data.append(10)
+        let cut = (entry["item"] as? String) ?? ""
+        if data.count <= 1024 || cut.isEmpty { return data }
+        entry["item"] = String(cut.prefix(max(0, cut.count - 50)))
+    }
+}
+
+/// Appends one line to the ledger: `O_APPEND` and a single `write`, no lock. A failure never reaches
+/// the caller; it is one log line per process.
+func recordHeadlessSpend(_ event: [String: Any], tool: String, repo: String = "cc-statusline", item: String,
+                         model: String = "haiku", started: Date) {
+    let path = headlessLedgerPath()
+    func fail(_ why: String) {
+        guard !headlessLedgerWarned else { return }
+        headlessLedgerWarned = true
+        log("spend ledger: \(why) (\(path))")
+    }
+    guard let line = headlessSpendLine(event, tool: tool, repo: repo, item: item, model: model, started: started)
+    else { return fail("could not build the line") }
+    let folder = (path as NSString).deletingLastPathComponent
+    do {
+        try fm.createDirectory(atPath: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+    } catch { return fail(error.localizedDescription) }
+    let fd = open(path, O_WRONLY | O_APPEND | O_CREAT, 0o600)
+    guard fd >= 0 else { return fail(String(cString: strerror(errno))) }
+    defer { close(fd) }
+    let written = line.withUnsafeBytes { write(fd, $0.baseAddress, line.count) }
+    if written != line.count { fail("short write") }
+}
+
+/// Self-test for the ledger writer: a made-up `result` event into a temp path, never the real ledger.
+enum HeadlessLedgerCheck {
+    static func selfTestProblems() -> [String] {
+        let dir = NSTemporaryDirectory() + "cc-sessions-ledger-\(UUID().uuidString)"
+        defer { try? fm.removeItem(atPath: dir) }
+        let previous = ProcessInfo.processInfo.environment["CLAUDE_HEADLESS_SPEND_LEDGER"]
+        defer { if let previous { setenv("CLAUDE_HEADLESS_SPEND_LEDGER", previous, 1) } else { unsetenv("CLAUDE_HEADLESS_SPEND_LEDGER") } }
+        let path = dir + "/state/spend.jsonl"
+        setenv("CLAUDE_HEADLESS_SPEND_LEDGER", path, 1)
+        var problems: [String] = []
+        let event: [String: Any] = [
+            "type": "result", "is_error": false, "duration_ms": 2310, "total_cost_usd": 0.000912, "session_id": "stub-session",
+            "usage": ["input_tokens": 1840, "cache_creation_input_tokens": 7, "cache_read_input_tokens": 9,
+                      "cache_creation": ["ephemeral_1h_input_tokens": 5], "output_tokens": 212,
+                      "output_tokens_details": ["thinking_tokens": 3]],
+            "modelUsage": ["claude-haiku-5-5": ["costUSD": 0.0009], "claude-other": ["costUSD": 0.00001]],
+        ]
+        recordHeadlessSpend(event, tool: "cc-sessions-relay", item: String(repeating: "x", count: 300), started: Date())
+        var failed = event
+        failed["is_error"] = true
+        recordHeadlessSpend(failed, tool: "cc-sessions-relay", item: "2 sessions", started: Date())
+        let lines = ((try? String(contentsOfFile: path, encoding: .utf8)) ?? "").split(separator: "\n")
+        guard lines.count == 2,
+              let first = try? JSONSerialization.jsonObject(with: Data(lines[0].utf8)) as? [String: Any],
+              let second = try? JSONSerialization.jsonObject(with: Data(lines[1].utf8)) as? [String: Any]
+        else { return ["ledger writer: wanted 2 parseable lines, got \(lines.count)"] }
+        let tokens = first["tokens"] as? [String: Int] ?? [:]
+        if first["v"] as? Int != 1 || first["tool"] as? String != "cc-sessions-relay" || first["repo"] as? String != "cc-statusline" {
+            problems.append("ledger writer: wrong v, tool or repo")
+        }
+        if (first["item"] as? String)?.count != 200 { problems.append("ledger writer: item not cut to 200") }
+        if first["model"] as? String != "claude-haiku-5-5" { problems.append("ledger writer: model is not the costliest key") }
+        if abs(((first["cost_usd"] as? Double) ?? 0) - 0.000912) > 1e-9 || first["ms"] as? Int != 2310 || first["ok"] as? Bool != true
+            || first["session_id"] as? String != "stub-session" { problems.append("ledger writer: cost, ms, ok or session_id wrong") }
+        if tokens != ["input": 1840, "cache_write": 7, "cache_write_1h": 5, "cache_read": 9, "output": 212, "thinking": 3] {
+            problems.append("ledger writer: tokens wrong: \(tokens)")
+        }
+        if second["ok"] as? Bool != false { problems.append("ledger writer: an error result is not ok:false") }
+        let mode = ((try? fm.attributesOfItem(atPath: path))?[.posixPermissions] as? NSNumber)?.intValue ?? 0
+        if mode & 0o777 != 0o600 { problems.append("ledger writer: file mode is \(String(mode, radix: 8)), want 600") }
+        // A path that is a folder cannot be written: the call goes on, nothing is thrown.
+        let blocked = dir + "/is-a-folder"
+        try? fm.createDirectory(atPath: blocked, withIntermediateDirectories: true)
+        setenv("CLAUDE_HEADLESS_SPEND_LEDGER", blocked, 1)
+        recordHeadlessSpend(event, tool: "cc-sessions-relay", item: "x", started: Date())
+        return problems
+    }
+}
+
 /// Sends one message to several sessions by name, through a headless Haiku
 /// session that calls SendMessage: Claude Code's own channel between sessions,
 /// so nothing is typed into a terminal and a session busy or at a prompt gets it
@@ -3801,6 +3920,7 @@ func relayMessage(_ text: String, to names: [String], as relayName: String = "cc
         ])
         task.currentDirectoryURL = dir
         task.environment?["CC_SESSIONS_RELAY"] = relay.path
+        let started = Date()
         let input = Pipe(), output = Pipe()
         task.standardInput = input
         task.standardOutput = output
@@ -3821,7 +3941,11 @@ func relayMessage(_ text: String, to names: [String], as relayName: String = "cc
         for line in String(decoding: data, as: UTF8.self).split(separator: "\n") {
             guard let event = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any]
             else { continue }
-            if event["type"] as? String == "result" { ended = relayEnding(event) }
+            if event["type"] as? String == "result" {
+                ended = relayEnding(event)
+                // Each run costs money, delivered or not.
+                recordHeadlessSpend(event, tool: "cc-sessions-relay", item: "\(names.count) session\(names.count == 1 ? "" : "s")", started: started)
+            }
             guard let blocks = (event["message"] as? [String: Any])?["content"] as? [[String: Any]] else { continue }
             for block in blocks {
                 if block["type"] as? String == "tool_use", block["name"] as? String == "SendMessage",
@@ -11457,6 +11581,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         problems += HealthWindow.selfTestProblems()
         problems += DurationsWindow.selfTestProblems()
         problems += LeaderboardWindow.selfTestProblems()
+        problems += HeadlessLedgerCheck.selfTestProblems()
         problems += tmuxLookupProblems()
         // CC_SESSIONS_WINDOW_PNG=<path> saves the list window's picture, to read its top row without opening the app.
         // CC_SESSIONS_WINDOW_BYPASS_ALL=1 draws it with both guards bypassed for all sessions, as the Guards menu leaves it.
