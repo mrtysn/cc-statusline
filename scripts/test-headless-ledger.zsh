@@ -107,5 +107,32 @@ if (w.headless_calls !== 3) bad.push("calls " + w.headless_calls);
 if (bad.length) { console.error(bad.join("\n")); process.exit(1); }' && ok=1 || ok=0
 check "leaderboard counts headless calls, drops a transcript's own" $ok
 
+# (d) an all-time view kept from a file written before the ledger (no transcript_daily) must not gain
+# the ledger again on each rebuild, and a ledger model that is an alias lands on the full model's slice.
+export CC_STATUSLINE_CACHE_DIR=$work/old CLAUDE_HEADLESS_SPEND_LEDGER=$work/old-ledger.jsonl
+mkdir -p $CC_STATUSLINE_CACHE_DIR
+node -e '
+const now = Number(process.env.NOW), day = 86400000, fs = require("fs");
+const iso = (ms) => new Date(ms).toISOString();
+fs.writeFileSync(process.env.CLAUDE_HEADLESS_SPEND_LEDGER, JSON.stringify({ v: 1, at: iso(now - day), tool: "t", repo: "r", item: "i", model: "haiku", cost_usd: 1, tokens: {}, ms: 1, ok: true, session_id: "o1" }) + "\n");
+const all = { since: null, until: null, read_at: now, first: iso(now - 3 * day), last: iso(now - day), total: 10, sub: 0, headless: [], headless_total: 0, headless_calls: 0,
+  sessions: [], folders: [],
+  daily: [{ from: iso(now - 4 * day), to: iso(now), cost: 10, models: { "claude-opus-5-5": 10, "claude-haiku-5-5": 0 } }] };
+fs.writeFileSync(process.env.CC_STATUSLINE_CACHE_DIR + "/leaderboard.json", JSON.stringify({ read_at: 1, views: { all } }));'
+for round in 1 2 3; do
+  node $script refresh-leaderboard
+  node -e '
+const f = process.env.CC_STATUSLINE_CACHE_DIR + "/leaderboard.json", fs = require("fs");
+const lb = JSON.parse(fs.readFileSync(f, "utf8")), a = lb.views.all, d = a.daily[0];
+const bad = [];
+if (lb.error) bad.push("error " + lb.error);
+if (Math.abs(d.models["claude-haiku-5-5"] - 1) > 1e-9) bad.push("haiku slice " + JSON.stringify(d.models));
+if ("haiku" in d.models) bad.push("alias segment " + JSON.stringify(d.models));
+if (Math.abs(a.total - 11) > 1e-9 || Math.abs(d.cost - 11) > 1e-9) bad.push("total " + a.total + " slice " + d.cost);
+if (bad.length) { console.error(bad.join("\n")); process.exit(1); }
+lb.read_at = 1; fs.writeFileSync(f, JSON.stringify(lb));' && ok=1 || ok=0
+  check "kept all-time view, old format, rebuild $round: ledger counted once, alias folded" $ok
+done
+
 (( failures == 0 )) || { print -- "$failures failed"; exit 1; }
 print -- "all passed"

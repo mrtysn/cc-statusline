@@ -5937,7 +5937,8 @@ final class LeaderboardWindow: NSWindowController, NSTableViewDataSource, NSTabl
             return
         }
         let subShare = total > 0 ? Int(((view.sub ?? 0) / total * 100).rounded()) : 0
-        summary.stringValue = "\(moneyText(total)) at list price · \(subShare)% from sub-agents"
+        // The footer says how the spend is counted (list price; headless calls at Claude Code's reported cost).
+        summary.stringValue = "\(moneyText(total)) · \(subShare)% from sub-agents"
         if let headless = view.headless_total, headless > 0 { summary.stringValue += " · \(moneyText(headless)) headless" }
         let count = view.sessions?.count ?? 0
         let dayCount = view.daily?.count ?? 0
@@ -5962,7 +5963,11 @@ final class LeaderboardWindow: NSWindowController, NSTableViewDataSource, NSTabl
         }
         if let calls = view.headless_calls, calls > 0 {
             let tools = view.headless?.count ?? 0
-            text += " Counted in the total, Daily bars and cap: \(calls) headless call\(calls == 1 ? "" : "s") by \(tools) tool\(tools == 1 ? "" : "s") "
+            var counted = ["total"]
+            if showingDaily { counted.append("Daily bars") }
+            if periodKey == "week" { counted.append("cap") }
+            let countedText = counted.count == 1 ? counted[0] : counted.dropLast().joined(separator: ", ") + " and " + counted.last!
+            text += " Counted in the \(countedText): \(calls) headless call\(calls == 1 ? "" : "s") by \(tools) tool\(tools == 1 ? "" : "s") "
             text += "(\(moneyText(view.headless_total ?? 0)), Claude Code's own cost)."
         }
         if periodKey == "week" {
@@ -6004,7 +6009,7 @@ final class LeaderboardWindow: NSWindowController, NSTableViewDataSource, NSTabl
         case "folder": text = r.folder; colour = Palette.dim
         case "count": text = String(r.count); right = true
         case "cost": text = moneyText(r.cost); right = true
-        case "sub": text = "\(Int(r.subShare.rounded()))%"; colour = Palette.dim; right = true
+        case "sub": text = r.headless ? "—" : "\(Int(r.subShare.rounded()))%"; colour = Palette.dim; right = true
         case "requests": text = Self.grouped.string(from: NSNumber(value: r.requests)) ?? String(r.requests); colour = Palette.dim; right = true
         case "model": text = r.model; colour = Palette.dim
         default: text = r.last > 0 ? ago(r.last) + " ago" : ""; colour = Palette.dim
@@ -6090,6 +6095,17 @@ final class LeaderboardWindow: NSWindowController, NSTableViewDataSource, NSTabl
                 if board.footer.stringValue.isEmpty { problems.append("leaderboard \(key) has no footer") }
                 if !board.footer.stringValue.contains("210 headless calls by 1 tool") { problems.append("leaderboard \(key) footer does not name the headless calls") }
                 let name = "leaderboard \(folders ? "folders" : "sessions") \(key)"
+                // A headless row has no sub-agent share: its cell is an em dash, never "0%".
+                let nameColumn = board.table.column(withIdentifier: NSUserInterfaceItemIdentifier("name"))
+                let subColumn = board.table.column(withIdentifier: NSUserInterfaceItemIdentifier("sub"))
+                if nameColumn >= 0, subColumn >= 0 {
+                    for r in 0..<board.table.numberOfRows {
+                        let label = (board.table.view(atColumn: nameColumn, row: r, makeIfNecessary: true) as? CentredCell)?.content as? NSTextField
+                        guard label?.stringValue.hasSuffix("(headless)") == true else { continue }
+                        let sub = ((board.table.view(atColumn: subColumn, row: r, makeIfNecessary: true) as? CentredCell)?.content as? NSTextField)?.stringValue
+                        if sub != "—" { problems.append("leaderboard \(folders ? "folders" : "sessions") \(key) headless row shows \(sub ?? "nothing") under Sub-agents, want an em dash") }
+                    }
+                }
                 problems += textCellProblems(board.table, name: name)
                 if let content = board.window?.contentView, let rep = content.bitmapImageRepForCachingDisplay(in: content.bounds) {
                     content.layoutSubtreeIfNeeded()

@@ -157,12 +157,12 @@ Every headless `claude -p` call, from any tool on the machine, appends one line 
 | `tokens` | `usage` | `input`, `cache_write`, `cache_write_1h`, `cache_read`, `output`, `thinking` (from `input_tokens`, `cache_creation_input_tokens`, `cache_creation.ephemeral_1h_input_tokens`, `cache_read_input_tokens`, `output_tokens`, `output_tokens_details.thinking_tokens`); a missing one is 0 |
 | `ms` | `duration_ms`, else wall clock | integer |
 | `ok` | `!is_error` | a call that answered with an error still cost money and is recorded |
-| `session_id` | `session_id` | lets a reader drop a call a transcript also holds |
+| `session_id` | `session_id` | lets a reader drop a call a transcript also holds; absent may be `""` or `null`, and readers treat both as absent |
 
 - A line is written only for a call run with `--no-session-persistence`, which leaves no transcript. A call whose stdout is not JSON (claude missing, crashed, timed out) writes nothing.
 - The whole line is capped at 1024 bytes, the item cut first. Each writer opens with `O_APPEND` and writes the line in one `write`, with no lock, so concurrent lines do not interleave.
-- A write never breaks the caller: any failure is one stderr line (`spend ledger: <reason> (<path>)`) per process, and the call's answer is returned as before. The record step runs before the `is_error` check.
-- Readers skip and count an unparsable line or a final line with no newline. There is no rotation.
+- A write never breaks the caller: any failure is one line (`spend ledger: <reason> (<path>)`) per process, on stderr from JavaScript and in the app log (`~/Library/Logs/cc-sessions.log`) from the Swift writer, and the call's answer is returned as before. The record step runs before the `is_error` check.
+- Readers skip and count an unparsable line (the Leaderboard rebuild writes the count to `error.log`) or a final line with no newline. There is no rotation.
 
 Writers here: `runHaiku` in `cc-statusline.js` (the topic calls, `cc-statusline-topic`, item the session id) and the Send Message relay in `src/main.swift` (`cc-sessions-relay`). Tests: `scripts/test-headless-ledger.zsh`.
 

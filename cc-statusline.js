@@ -1901,16 +1901,31 @@ async function refreshLeaderboard() {
       return best ? best[0].replace(/^claude-/, '') : null;
     };
     const ledger = readHeadlessLedger();
+    if (ledger.skipped) logError(`leaderboard: skipped ${ledger.skipped} unreadable headless ledger line(s)`);
     const reporterSessions = (out) => new Set((out.sessions ?? []).map((x) => x.session));
     const headlessInto = (out, since, until) => {
       const found = headlessFor(ledger.lines, since, until, reporterSessions(out));
       // Each Daily slice gains the calls of its 24 hours, under the model they ran on.
+      // A ledger model that is an alias ("haiku") goes under the full name the rest of the board uses
+      // for that family: the costliest in the transcript days, else the latest the ledger itself holds.
+      const spent = {};
+      for (const d of out.days ?? []) for (const [m, c] of Object.entries(d.models ?? {})) spent[m] = (spent[m] ?? 0) + c;
+      const full = (m) => {
+        if (typeof m !== 'string' || /\d/.test(m) || m.startsWith('claude-')) return m;
+        const own = Object.keys(spent).filter((k) => k.includes(m)).sort((a, c) => spent[c] - spent[a])[0];
+        if (own) return own;
+        const named = found.kept.filter((l) => typeof l.model === 'string' && l.model.startsWith('claude-') && l.model.includes(m));
+        return named.length ? named.reduce((a, c) => (c.ms_at > a.ms_at ? c : a)).model : m;
+      };
       const days = (out.days ?? []).map((d) => {
         const models = { ...(d.models ?? {}) };
         let cost = d.cost ?? 0;
+        const from = Date.parse(d.from);
+        const to = Date.parse(d.to);
         for (const l of found.kept) {
-          if (l.ms_at < Date.parse(d.from) || l.ms_at >= Date.parse(d.to) || !Number.isFinite(l.cost_usd)) continue;
-          models[l.model] = (models[l.model] ?? 0) + l.cost_usd;
+          if (l.ms_at < from || l.ms_at >= to || !Number.isFinite(l.cost_usd)) continue;
+          const model = full(l.model);
+          models[model] = (models[model] ?? 0) + l.cost_usd;
           cost += l.cost_usd;
         }
         return { ...d, cost, models };
@@ -1961,7 +1976,8 @@ async function refreshLeaderboard() {
     // The all-time transcript part is kept for 30 minutes; the ledger is read again on every rebuild.
     const keptAll = (prev) => {
       const { found, days } = headlessInto({ sessions: prev.sessions, days: prev.transcript_daily ?? prev.daily }, null, null);
-      return { ...prev, daily: days, total: prev.total - (prev.headless_total ?? 0) + found.total, headless: found.rows, headless_total: found.total, headless_calls: found.calls };
+      // A file from before the ledger has no transcript_daily: its daily is the transcript part, kept so the next rebuild starts from it too.
+      return { ...prev, transcript_daily: prev.transcript_daily ?? prev.daily, daily: days, total: prev.total - (prev.headless_total ?? 0) + found.total, headless: found.rows, headless_total: found.total, headless_calls: found.calls };
     };
     let cap = null;
     if (pairs.length && Array.isArray(week.intervals)) {
