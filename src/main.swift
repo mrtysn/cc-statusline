@@ -11366,9 +11366,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         replaceOlderCopies()
         NSApp.setActivationPolicy(.regular)
         buildMenu()
-        SelfRelaunch.start(busy: { busyJobs.running },
-                           arguments: { [weak self] in [self?.controller?.window?.isVisible == true ? "--relaunched-shown" : "--relaunched-hidden"] },
-                           log: { log($0) })
+        SelfRelaunch.start(busy: { busyJobs.running }, log: { log($0) })
         controller = SessionsWindow()
         // A copy that relaunched itself after a reinstall comes back behind the owner's work, its
         // window shown only if the old copy's was, and takes no focus.
