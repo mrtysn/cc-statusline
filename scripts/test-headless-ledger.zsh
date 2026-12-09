@@ -59,5 +59,53 @@ topic=$(node -e 'console.log(JSON.parse(require("fs").readFileSync(process.argv[
 check "topic is written with an unwritable ledger" $([[ $topic == "fixing the ledger" ]] && print 1 || print 0)
 check "one warning names the ledger" $(( $(grep -c '^spend ledger: ' $work/stderr) == 1 ))
 
+# (a) the Leaderboard: headless rows per period, totals, Daily slices and the cap include the
+# ledger; a call a reporter session also holds is dropped. A stand-in report-token-use.py, no real one.
+export NOW=$(node -e 'console.log(Date.now())')
+mkdir -p $work/shared/scripts $work/lb
+cat > $work/shared/scripts/report-token-use.py <<'PY'
+import json, os, sys, datetime
+now = int(os.environ["NOW"])
+iso = lambda ms: datetime.datetime.fromtimestamp(ms / 1000, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+day = 86400000
+a = sys.argv
+sess = {"project": "dev-x", "session": "s-dup", "title": "t", "first": iso(now - 3 * day), "last": iso(now - day),
+        "total": {"cost": 10, "requests": 1}, "models": {"claude-opus-5-5": {"cost": 10}}}
+out = {"sessions": [sess], "projects": [{"project": "dev-x", "sessions": 1, "first": sess["first"], "last": sess["last"], "total": {"cost": 10, "requests": 1}}]}
+out["days"] = [{"from": iso(now - 4 * day), "to": iso(now - 2 * day), "cost": 10, "models": {"claude-opus-5-5": 10}}]
+if "--cuts" in a:
+    out["intervals"] = [{"cost": 100}]
+print(json.dumps(out))
+PY
+export AGENTS_SHARED_DIR=$work/shared CC_STATUSLINE_CACHE_DIR=$work/lb CLAUDE_HEADLESS_SPEND_LEDGER=$work/lb-ledger.jsonl
+node -e '
+const now = Number(process.env.NOW), day = 86400000, fs = require("fs");
+const at = (ms) => new Date(ms).toISOString();
+const line = (ms, tool, cost, sid, extra = {}) => JSON.stringify({ v: 1, at: at(ms), tool, repo: "r", item: "i", model: "claude-haiku-5-5", cost_usd: cost, tokens: {}, ms: 1, ok: true, session_id: sid, ...extra });
+fs.writeFileSync(process.env.CLAUDE_HEADLESS_SPEND_LEDGER, [
+  line(now - 3 * day, "topic", 0.5, "a1"), line(now - 3 * day - 3600000, "topic", 0.25, "a2", { ok: false }), line(now - 3 * day, "relay", 0.1, "a3"),
+  line(now - 3 * day, "topic", 9, "s-dup"), line(now - 10 * day, "topic", 1, "a5"), line(now - 20 * day, "topic", 2, "a6"),
+  "not json", JSON.stringify({ v: 2, at: at(now), tool: "x" }),
+].join("\n") + "\n" + "{\"v\":1,");
+fs.writeFileSync(process.env.CC_STATUSLINE_CACHE_DIR + "/quota-readings.jsonl", [
+  { t: now - 5 * day, seven: 10, seven_resets: "r" }, { t: now - day, seven: 20, seven_resets: "r" },
+].map((r) => JSON.stringify(r)).join("\n") + "\n");'
+node $script refresh-leaderboard
+node -e '
+const lb = JSON.parse(require("fs").readFileSync(process.env.CC_STATUSLINE_CACHE_DIR + "/leaderboard.json", "utf8"));
+const near = (a, b) => Math.abs(a - b) < 1e-9;
+const bad = [];
+const w = lb.views.week, l = lb.views.last_week, all = lb.views.all;
+if (lb.error) bad.push("error " + lb.error);
+if (w.headless.length !== 2 || w.headless[0].tool !== "topic" || w.headless[0].calls !== 2 || w.headless[0].failed !== 1 || !near(w.headless[0].cost, 0.75)) bad.push("week rows " + JSON.stringify(w.headless));
+if (!near(w.headless_total, 0.85) || !near(w.total, 10.85)) bad.push("week total " + w.total + " headless " + w.headless_total);
+if (l.headless.length !== 1 || !near(l.headless_total, 1) || !near(l.total, 11)) bad.push("last week " + JSON.stringify(l.headless) + " total " + l.total);
+if (!near(all.headless_total, 3.85) || !near(all.total, 13.85)) bad.push("all total " + all.total);
+if (!near(w.daily[0].models["claude-haiku-5-5"], 0.85) || !near(w.daily[0].cost, 10.85)) bad.push("daily " + JSON.stringify(w.daily[0]));
+if (!lb.cap || !near(lb.cap.dollars, (100.85 / 10) * 100)) bad.push("cap " + JSON.stringify(lb.cap));
+if (w.headless_calls !== 3) bad.push("calls " + w.headless_calls);
+if (bad.length) { console.error(bad.join("\n")); process.exit(1); }' && ok=1 || ok=0
+check "leaderboard counts headless calls, drops a transcript's own" $ok
+
 (( failures == 0 )) || { print -- "$failures failed"; exit 1; }
 print -- "all passed"

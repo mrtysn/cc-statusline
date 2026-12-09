@@ -5269,6 +5269,17 @@ struct LeaderboardDay: Decodable {
 
 /// One window of time: `since` and `until` in ms (the quota's week; nil `until` while it is still
 /// open, nil `since` for all time) and the earliest and latest message inside it.
+/// One tool's headless `claude -p` calls inside a view, from the shared spend ledger.
+struct LeaderboardHeadless: Decodable {
+    let tool: String
+    let repo: String?
+    let calls: Int?
+    let failed: Int?
+    let cost: Double?
+    let model: String?
+    let last: String?
+}
+
 struct LeaderboardView: Decodable {
     let since: Double?
     let until: Double?
@@ -5279,6 +5290,10 @@ struct LeaderboardView: Decodable {
     let daily: [LeaderboardDay]?
     let sessions: [LeaderboardSession]?
     let folders: [LeaderboardFolder]?
+    /// Absent in a file written before the ledger existed.
+    let headless: [LeaderboardHeadless]?
+    let headless_total: Double?
+    let headless_calls: Int?
 }
 
 /// `leaderboard.json`, written by `cc-statusline.js refresh-leaderboard`: the views are `week`,
@@ -5622,6 +5637,7 @@ final class LeaderboardWindow: NSWindowController, NSTableViewDataSource, NSTabl
         let requests: Int
         let model: String
         let last: Double
+        var headless = false
     }
 
     static let periods = [("week", "This week"), ("last_week", "Last week"), ("all", "All time")]
@@ -5834,17 +5850,29 @@ final class LeaderboardWindow: NSWindowController, NSTableViewDataSource, NSTabl
                 Row(id: f.project, name: folderName(f.project), tip: f.project, folder: "", count: f.sessions ?? 0,
                     cost: f.cost ?? 0, subShare: share(f.sub, f.cost), requests: f.requests ?? 0, model: "",
                     last: millis(f.last))
-            }
+            } + headlessRows(view, folders: true, millis: millis)
         } else {
             all = (view?.sessions ?? []).map { s in
                 let name = (s.title?.isEmpty == false ? s.title! : "(untitled) " + String(s.session.prefix(8)))
                 return Row(id: s.session, name: name, tip: "\(name)\n\(s.session)", folder: folderName(s.project), count: 0,
                            cost: s.cost ?? 0, subShare: share(s.sub, s.cost), requests: s.requests ?? 0,
                            model: s.model ?? "", last: millis(s.last))
-            }
+            } + headlessRows(view, folders: false, millis: millis)
         }
         topCost = max(all.map(\.cost).max() ?? 1, 0.01)
         filterAndSort()
+    }
+
+    /// One row per tool that made headless calls in the view, ranked with the sessions by spend.
+    private func headlessRows(_ view: LeaderboardView?, folders: Bool, millis: (String?) -> Double) -> [Row] {
+        (view?.headless ?? []).map { h in
+            let calls = h.calls ?? 0
+            let tip = "headless claude -p calls by \(h.tool): \(calls) calls, \(h.failed ?? 0) failed, "
+                + "\(moneyText(h.cost ?? 0)) at Claude Code's reported cost"
+            return Row(id: "headless:\(h.tool)", name: "\(h.tool) (headless)", tip: tip, folder: folders ? "" : (h.repo ?? ""),
+                       count: calls, cost: h.cost ?? 0, subShare: 0, requests: calls, model: folders ? "" : (h.model ?? ""),
+                       last: millis(h.last), headless: true)
+        }
     }
 
     private func filterAndSort() {
@@ -5910,6 +5938,7 @@ final class LeaderboardWindow: NSWindowController, NSTableViewDataSource, NSTabl
         }
         let subShare = total > 0 ? Int(((view.sub ?? 0) / total * 100).rounded()) : 0
         summary.stringValue = "\(moneyText(total)) at list price · \(subShare)% from sub-agents"
+        if let headless = view.headless_total, headless > 0 { summary.stringValue += " · \(moneyText(headless)) headless" }
         let count = view.sessions?.count ?? 0
         let dayCount = view.daily?.count ?? 0
         var window = ""
@@ -5930,6 +5959,11 @@ final class LeaderboardWindow: NSWindowController, NSTableViewDataSource, NSTabl
             text += "Spend is list price per message by its model: cache writes at the one-hour price, cache reads at the model's read price, "
             text += "output counted twice because transcripts keep only a streaming snapshot of it. It is a ranking, not what the plan charges. "
             text += "Sub-agents = the share of a row's spend that came from the agents it spawned."
+        }
+        if let calls = view.headless_calls, calls > 0 {
+            let tools = view.headless?.count ?? 0
+            text += " Counted in the total, Daily bars and cap: \(calls) headless call\(calls == 1 ? "" : "s") by \(tools) tool\(tools == 1 ? "" : "s") "
+            text += "(\(moneyText(view.headless_total ?? 0)), Claude Code's own cost)."
         }
         if periodKey == "week" {
             if let cap = file.cap {
@@ -6006,15 +6040,18 @@ final class LeaderboardWindow: NSWindowController, NSTableViewDataSource, NSTabl
             }
             return "[" + slices.joined(separator: ",") + "]"
         }
-        func view(since: String, until: String, first: String, last: String, days: Int) -> String {
-            """
+        func view(since: String, until: String, first: String, last: String, days: Int, withHeadless: Bool = true) -> String {
+            let headless = withHeadless
+                ? ", \"headless\": [{\"tool\": \"cc-statusline-topic\", \"repo\": \"cc-statusline\", \"calls\": 210, \"failed\": 2, \"cost\": 4.2, \"model\": \"haiku-5-5\", \"last\": \"\(last)\"}], \"headless_total\": 4.2, \"headless_calls\": 210"
+                : ""
+            return """
             {"since": \(since), "until": \(until), "first": "\(first)", "last": "\(last)", "total": 1911, "sub": 990,
              "daily": \(daily(days)),
              "sessions": [\(session("7386be92", "Fixture build", 449.7, 400.1, "opus-5-5")),
                           \(session("2370cc4b", "Character roster and variant generator", 315.1, 240.2, "sonnet-5-5")),
                           \(session("aaaaaaaa", "A third fixture", 90.5, 12, "fable-5-1"))],
              "folders": [{"project": "dev-fixture", "sessions": 13, "first": "\(first)", "last": "\(last)", "requests": 4000, "cost": 900.5, "sub": 700.3},
-                         {"project": "dev-other", "sessions": 2, "first": "\(first)", "last": "\(last)", "requests": 40, "cost": 12.5, "sub": 1.3}]}
+                         {"project": "dev-other", "sessions": 2, "first": "\(first)", "last": "\(last)", "requests": 40, "cost": 12.5, "sub": 1.3}]\(headless)}
             """
         }
         let json = """
@@ -6028,17 +6065,30 @@ final class LeaderboardWindow: NSWindowController, NSTableViewDataSource, NSTabl
         }
         let board = LeaderboardWindow(fixture: fixture)
         var problems: [String] = []
+        // A file written before the ledger existed still decodes and draws its three sessions.
+        let old = """
+            {"read_at": \(now), "views": {"week": {"since": \(now - 86400000), "until": null, "total": 5, "sub": 1, "daily": [],
+             "sessions": [\(session("11111111", "Old file", 5, 1, "opus-5-5"))], "folders": []}}}
+            """
+        if let file = try? JSONDecoder().decode(LeaderboardFile.self, from: Data(old.utf8)) {
+            let oldBoard = LeaderboardWindow(fixture: file)
+            oldBoard.reload()
+            if oldBoard.table.numberOfRows != 1 { problems.append("leaderboard without headless drew \(oldBoard.table.numberOfRows) rows, want 1") }
+        } else {
+            problems.append("a leaderboard file without headless did not decode")
+        }
         for folders in [false, true] {
             for (key, _) in periods {
                 board.kind.selectedSegment = folders ? 1 : 0
                 board.showKind()
                 board.period.selectedSegment = periods.firstIndex { $0.0 == key } ?? 0
                 board.reload()
-                let want = folders ? 2 : 3
+                let want = folders ? 3 : 4
                 if board.table.numberOfRows != want {
                     problems.append("leaderboard \(folders ? "folders" : "sessions") \(key) drew \(board.table.numberOfRows) rows, want \(want)")
                 }
                 if board.footer.stringValue.isEmpty { problems.append("leaderboard \(key) has no footer") }
+                if !board.footer.stringValue.contains("210 headless calls by 1 tool") { problems.append("leaderboard \(key) footer does not name the headless calls") }
                 let name = "leaderboard \(folders ? "folders" : "sessions") \(key)"
                 problems += textCellProblems(board.table, name: name)
                 if let content = board.window?.contentView, let rep = content.bitmapImageRepForCachingDisplay(in: content.bounds) {

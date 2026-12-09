@@ -1788,6 +1788,59 @@ function readLeaderboard() {
   }
 }
 
+// Every readable line of the headless spend ledger. A line with a `v` this reader does not know,
+// an unparsable line and a final line with no newline are skipped and counted, never fatal.
+function readHeadlessLedger() {
+  const out = { lines: [], skipped: 0 };
+  let text;
+  try {
+    text = readFileSync(headlessLedgerPath(), 'utf8');
+  } catch {
+    return out;
+  }
+  const rows = text.split('\n');
+  const tail = rows.pop();
+  if (tail) out.skipped += 1;
+  for (const row of rows) {
+    if (!row) continue;
+    try {
+      const line = JSON.parse(row);
+      if (line?.v !== 1 || typeof line.tool !== 'string' || !Number.isFinite(Date.parse(line.at))) out.skipped += 1;
+      else out.lines.push({ ...line, ms_at: Date.parse(line.at) });
+    } catch {
+      out.skipped += 1;
+    }
+  }
+  return out;
+}
+
+// The headless calls inside [since, until) as one row per tool, and the same calls by model for the
+// Daily chart's slices. A call a reporter session also holds (same session_id) is dropped: the
+// transcript already counts it. `since`/`until` null means open ended.
+function headlessFor(lines, since, until, sessionIds) {
+  const inside = lines.filter((l) => (since == null || l.ms_at >= since) && (until == null || l.ms_at < until));
+  const kept = inside.filter((l) => !(l.session_id && sessionIds.has(l.session_id)));
+  const byTool = new Map();
+  for (const l of kept) {
+    const key = `${l.tool}\u0000${l.repo ?? ''}`;
+    const row = byTool.get(key) ?? { tool: l.tool, repo: l.repo ?? '', calls: 0, failed: 0, cost: 0, models: {}, first: l.at, last: l.at };
+    const cost = Number.isFinite(l.cost_usd) ? l.cost_usd : 0;
+    row.calls += 1;
+    if (l.ok === false) row.failed += 1;
+    row.cost += cost;
+    row.models[l.model ?? ''] = (row.models[l.model ?? ''] ?? 0) + cost;
+    if (l.at < row.first) row.first = l.at;
+    if (l.at > row.last) row.last = l.at;
+    byTool.set(key, row);
+  }
+  const rows = [...byTool.values()].map((r) => {
+    const best = Object.entries(r.models).sort((a, c) => c[1] - a[1])[0];
+    return { tool: r.tool, repo: r.repo, calls: r.calls, failed: r.failed, cost: r.cost, model: best ? best[0].replace(/^claude-/, '') : '', first: r.first, last: r.last };
+  });
+  rows.sort((a, c) => c.cost - a.cost);
+  return { rows, kept, dropped: inside.length - kept.length, total: rows.reduce((n, r) => n + r.cost, 0), calls: kept.length };
+}
+
 function runReporter(script, args) {
   return new Promise((resolve, reject) => {
     require('child_process').execFile(
@@ -1847,7 +1900,27 @@ async function refreshLeaderboard() {
       const best = Object.entries(x.models ?? {}).sort((a, c) => c[1].cost - a[1].cost)[0];
       return best ? best[0].replace(/^claude-/, '') : null;
     };
-    const view = (out, since, until) => ({
+    const ledger = readHeadlessLedger();
+    const reporterSessions = (out) => new Set((out.sessions ?? []).map((x) => x.session));
+    const headlessInto = (out, since, until) => {
+      const found = headlessFor(ledger.lines, since, until, reporterSessions(out));
+      // Each Daily slice gains the calls of its 24 hours, under the model they ran on.
+      const days = (out.days ?? []).map((d) => {
+        const models = { ...(d.models ?? {}) };
+        let cost = d.cost ?? 0;
+        for (const l of found.kept) {
+          if (l.ms_at < Date.parse(d.from) || l.ms_at >= Date.parse(d.to) || !Number.isFinite(l.cost_usd)) continue;
+          models[l.model] = (models[l.model] ?? 0) + l.cost_usd;
+          cost += l.cost_usd;
+        }
+        return { ...d, cost, models };
+      });
+      if (found.dropped) logError(`leaderboard: dropped ${found.dropped} headless call(s) a transcript also holds`);
+      return { found, days };
+    };
+    const view = (out, since, until) => {
+      const { found, days } = headlessInto(out, since, until);
+      return {
       since,
       until,
       read_at: Date.now(),
@@ -1855,8 +1928,13 @@ async function refreshLeaderboard() {
       first: out.sessions.map((x) => x.first).filter(Boolean).sort()[0] ?? null,
       last: out.sessions.map((x) => x.last).filter(Boolean).sort().at(-1) ?? null,
       // 24-hour slices from the quota reset time: { from, to, cost, models: { model: cost } }.
-      daily: out.days ?? [],
-      total: out.sessions.reduce((n, x) => n + x.total.cost, 0),
+      daily: days,
+      transcript_daily: out.days ?? [],
+      // Headless calls are counted at Claude Code's own reported cost, not list price.
+      total: out.sessions.reduce((n, x) => n + x.total.cost, 0) + found.total,
+      headless: found.rows,
+      headless_total: found.total,
+      headless_calls: found.calls,
       sub: out.sessions.reduce((n, x) => n + sub(x), 0),
       sessions: out.sessions.map((x) => ({
         project: x.project,
@@ -1878,7 +1956,13 @@ async function refreshLeaderboard() {
         cost: x.total.cost,
         sub: sub(x),
       })),
-    });
+      };
+    };
+    // The all-time transcript part is kept for 30 minutes; the ledger is read again on every rebuild.
+    const keptAll = (prev) => {
+      const { found, days } = headlessInto({ sessions: prev.sessions, days: prev.transcript_daily ?? prev.daily }, null, null);
+      return { ...prev, daily: days, total: prev.total - (prev.headless_total ?? 0) + found.total, headless: found.rows, headless_total: found.total, headless_calls: found.calls };
+    };
     let cap = null;
     if (pairs.length && Array.isArray(week.intervals)) {
       // Pairs are consecutive, so each pair's spend is the intervals between its two cuts.
@@ -1890,6 +1974,13 @@ async function refreshLeaderboard() {
         for (let i = lo; i < hi; i++) dollars += week.intervals[i]?.cost ?? 0;
         points += p.points;
       }
+      // The headless calls draw on the same quota, so their cost between each pair of cuts counts too.
+      const calls = headlessFor(ledger.lines, weekStart, null, reporterSessions(week)).kept;
+      for (const p of pairs) {
+        const lo = cuts.indexOf(p.from);
+        const hi = cuts.indexOf(p.to);
+        for (const l of calls) if (Number.isFinite(l.cost_usd) && l.ms_at >= cuts[lo] && l.ms_at < cuts[hi]) dollars += l.cost_usd;
+      }
       if (points > 0) cap = { dollars: (dollars / points) * 100, points, pairs: pairs.length };
     }
     save({
@@ -1899,7 +1990,7 @@ async function refreshLeaderboard() {
       views: {
         week: view(week, weekStart, null),
         last_week: view(last, lastStart, weekStart),
-        all: keepAll ? previous.views.all : view(all, null, null),
+        all: keepAll ? keptAll(previous.views.all) : view(all, null, null),
       },
     });
   } catch (err) {
