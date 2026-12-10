@@ -4975,28 +4975,51 @@ final class UsageWindow: NSWindowController {
         spanRow(label(parts.joined(separator: " · "), colour, size: 11))
     }
 
-    /// The readings the pace chart draws; the self-test swaps in a made-up week.
+    /// The readings the pace chart draws; the self-test swaps in made-up weeks.
     var readings: () -> [QuotaPoint] = { QuotaPace.load() }
+    /// The pace chart shows every week the readings cover instead of the current one; kept across launches.
+    var paceAllWeeks = UserDefaults.standard.bool(forKey: "paceAllWeeks")
 
-    /// How fast the weekly limit has been filling, as a chart and a sentence about where it leads.
+    @objc private func togglePaceWeeks() {
+        paceAllWeeks.toggle()
+        UserDefaults.standard.set(paceAllWeeks, forKey: "paceAllWeeks")
+        redraw()
+    }
+
+    /// How fast the weekly limit has been filling, as a chart and a sentence about where it leads: the current
+    /// week, or every week the readings cover.
     private func paceSection(now: Double) {
-        guard let week = QuotaPace.week(readings(), now: now), week.points.count > 1 else { return }
-        heading("PACE THIS WEEK (points of the weekly limit per hour, and the percentage)")
-        spanRow(PaceChartView(week: week, now: now))
+        let all = readings()
+        guard let current = QuotaPace.week(all, now: now), current.points.count > 1 else { return }
+        let weeks = paceAllWeeks ? QuotaPace.weeks(all) : [current]
+        if grid.numberOfRows > 0 { grid.addRow(with: [label(" ", size: 6)]) }
+        spanRow(label(paceAllWeeks ? "PACE, ALL WEEKS (points of the weekly limit per hour, and the percentage)"
+                                   : "PACE THIS WEEK (points of the weekly limit per hour, and the percentage)", Palette.dim, size: 11),
+                button: button(paceAllWeeks ? "Show this week" : "Show all weeks", #selector(togglePaceWeeks)))
+        spanRow(PaceChartView(weeks: weeks, now: now, allWeeks: paceAllWeeks))
         var parts: [String] = []
-        let rate = QuotaPace.pace(week, at: now)
-        parts.append(String(format: "%.1f points an hour over the last 6 h", rate))
-        if let run = QuotaPace.projection(week, now: now) {
-            if let out = run.runOut {
-                parts.append("at that pace 100% \(plainMoment(out)), in \(until(out)), before the reset")
-            } else {
-                parts.append("at that pace \(Int(run.atReset.rounded()))% at the reset")
-            }
+        if paceAllWeeks {
+            let peak = weeks.flatMap { week in QuotaPace.series(week, now: min(now, week.end)) }.max { $0.pace < $1.pace }
+            parts.append("\(weeks.count) week\(weeks.count == 1 ? "" : "s") of readings")
+            if let peak = peak { parts.append(String(format: "fastest %.1f points an hour, ", peak.pace) + plainMoment(peak.t)) }
+            let resets = weeks.reduce(0) { $0 + $1.drops.count }
+            parts.append("\(resets) reset\(resets == 1 ? "" : "s") pressed")
         } else {
-            parts.append("too slow to project")
+            parts.append(String(format: "%.1f points an hour over the last 6 h", QuotaPace.pace(current, at: now)))
+            if let run = QuotaPace.projection(current, now: now) {
+                if let out = run.runOut {
+                    parts.append("at that pace 100% \(plainMoment(out)), in \(until(out)), before the reset")
+                } else {
+                    parts.append("at that pace \(Int(run.atReset.rounded()))% at the reset")
+                }
+            } else {
+                parts.append("too slow to project")
+            }
         }
         spanRow(label(parts.joined(separator: " · "), Palette.dim, size: 11))
-        spanRow(label("blue: pace · white: weekly percentage · dashed: at the current pace · orange: a reset pressed", Palette.dim, size: 10))
+        spanRow(label(paceAllWeeks ? "blue: pace · line below: weekly percentage, a week from the left tick to the next · orange: a reset pressed"
+                                   : "blue: pace · white: weekly percentage · dashed: at the current pace · orange: a reset pressed",
+                      Palette.dim, size: 10))
     }
 
     func update(_ usage: UsageSummary?, weekly: FableQuota? = nil) {
@@ -5098,7 +5121,8 @@ final class UsageWindow: NSWindowController {
         try? credit.write(to: creditFile, atomically: true, encoding: .utf8)
         defer { try? FileManager.default.removeItem(at: creditFile) }
         let window = UsageWindow()
-        window.readings = { QuotaPace.fixture(now: nowMs) }
+        window.readings = { QuotaPace.fixture(now: nowMs, weeksBack: 3) }
+        window.paceAllWeeks = ProcessInfo.processInfo.environment["CC_SESSIONS_USAGE_PACE_ALL"] == "1"
         window.update(usage, weekly: FableQuota(percent: 1, resets_at: nowMs + 5 * 86400000, read_at: nil))
         var problems: [String] = QuotaPace.selfTestProblems()
         if window.grid.numberOfRows < 16 { problems.append("usage window drew \(window.grid.numberOfRows) rows, want 16 or more") }

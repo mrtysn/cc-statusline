@@ -49,15 +49,26 @@ enum QuotaPace {
         }
     }
 
+    /// Every 7-day window the readings cover, oldest first.
+    static func weeks(_ readings: [QuotaPoint]) -> [Week] {
+        var byEnd: [Double: [QuotaPoint]] = [:]
+        for reading in readings {
+            if let end = reading.resets { byEnd[end, default: []].append(reading) }
+        }
+        return byEnd.keys.sorted().map { end in
+            let points = byEnd[end]!.sorted { $0.t < $1.t }
+            var drops: [Double] = []
+            for i in points.indices.dropFirst() where points[i].percent < points[i - 1].percent {
+                drops.append(points[i].t)
+            }
+            return Week(start: end - weekMs, end: end, points: points, drops: drops)
+        }
+    }
+
     /// The window the newest reading belongs to, nil when there is none or it is over.
     static func week(_ readings: [QuotaPoint], now: Double) -> Week? {
         guard let end = readings.last?.resets, end > now else { return nil }
-        let points = readings.filter { $0.resets == end }.sorted { $0.t < $1.t }
-        var drops: [Double] = []
-        for i in points.indices.dropFirst() where points[i].percent < points[i - 1].percent {
-            drops.append(points[i].t)
-        }
-        return Week(start: end - weekMs, end: end, points: points, drops: drops)
+        return weeks(readings).first { $0.end == end }
     }
 
     /// Points an hour over the `windowMs` before `t` (the whole span so far early in the week). A
@@ -102,20 +113,23 @@ enum QuotaPace {
         return Projection(pace: rate, runOut: runOut < week.end ? runOut : nil, atReset: atReset)
     }
 
-    /// A made-up week ending `daysLeft` days from `now`, with a reset pressed part-way, for the self-test.
-    static func fixture(now: Double, daysLeft: Double = 5) -> [QuotaPoint] {
-        let end = now + daysLeft * 86_400_000
-        let start = end - weekMs
+    /// Made-up readings for the self-test: the week ending `daysLeft` days from `now`, with a reset
+    /// pressed part-way, and `weeksBack` complete weeks before it.
+    static func fixture(now: Double, daysLeft: Double = 5, weeksBack: Int = 0) -> [QuotaPoint] {
         let steps = [2.0, 3, 1, 0, 4, 3, 2, 0]
-        var percent = 0.0
         var points: [QuotaPoint] = []
-        var t = start + 3 * 3_600_000
-        var k = 0
-        while t < now {
-            if k == 9 { percent = (percent * 0.2).rounded() } else { percent = min(100, percent + steps[k % steps.count]) }
-            points.append(QuotaPoint(t: t, percent: percent, resets: end))
-            t += 3 * 3_600_000
-            k += 1
+        for back in stride(from: weeksBack, through: 0, by: -1) {
+            let end = now + daysLeft * 86_400_000 - Double(back) * weekMs
+            let limit = back == 0 ? now : end
+            var percent = 0.0
+            var t = end - weekMs + 3 * 3_600_000
+            var k = back
+            while t < limit {
+                if k == 9 { percent = (percent * 0.2).rounded() } else { percent = min(100, percent + steps[k % steps.count]) }
+                points.append(QuotaPoint(t: t, percent: percent, resets: end))
+                t += 3 * 3_600_000
+                k += 1
+            }
         }
         return points
     }
@@ -144,6 +158,9 @@ enum QuotaPace {
         if projection(idle, now: start + 30 * hour) != nil { problems.append("a flat week got a projection") }
         let readings = fixture(now: start + 2 * 86_400_000)
         if week(readings, now: start + 2 * 86_400_000) == nil { problems.append("fixture readings gave no week") }
+        let many = fixture(now: start + 2 * 86_400_000, weeksBack: 3)
+        if weeks(many).count != 4 { problems.append("four weeks of readings gave \(weeks(many).count) weeks") }
+        if weeks(many).map({ $0.end }) != weeks(many).map({ $0.end }).sorted() { problems.append("weeks are not oldest first") }
         if week(readings, now: readings.last!.resets! + 1) != nil { problems.append("a finished week was shown") }
         return problems
     }
@@ -151,12 +168,17 @@ enum QuotaPace {
 
 /// The chart: points an hour above, the weekly percentage below, over the 7 days of the window.
 final class PaceChartView: NSView {
-    private let week: QuotaPace.Week
+    private let weeks: [QuotaPace.Week]
     private let now: Double
-    private let samples: [(t: Double, pace: Double)]
+    /// One run of samples per week, so the line breaks where a week ends.
+    private let runs: [[(t: Double, pace: Double)]]
+    /// Only the single-week view projects.
     private let projection: QuotaPace.Projection?
+    private let allWeeks: Bool
+    private let t0: Double
+    private let t1: Double
 
-    static let size = NSSize(width: 420, height: 176)
+    static func size(allWeeks: Bool) -> NSSize { NSSize(width: allWeeks ? 560 : 420, height: 176) }
     private let left: CGFloat = 36
     private let right: CGFloat = 8
     private let paceTop: CGFloat = 6
@@ -164,15 +186,20 @@ final class PaceChartView: NSView {
     private let percentTop: CGFloat = 76
     private let percentHeight: CGFloat = 76
 
-    init(week: QuotaPace.Week, now: Double) {
-        self.week = week
+    /// `weeks` is the current week alone, or every week the readings cover (`allWeeks`).
+    init(weeks: [QuotaPace.Week], now: Double, allWeeks: Bool) {
+        self.weeks = weeks
         self.now = now
-        samples = QuotaPace.series(week, now: now)
-        projection = QuotaPace.projection(week, now: now)
-        super.init(frame: NSRect(origin: .zero, size: Self.size))
+        self.allWeeks = allWeeks
+        runs = weeks.map { QuotaPace.series($0, now: min(now, $0.end)) }
+        projection = allWeeks ? nil : weeks.last.flatMap { QuotaPace.projection($0, now: now) }
+        t0 = weeks.first?.start ?? 0
+        t1 = weeks.last?.end ?? 1
+        let size = Self.size(allWeeks: allWeeks)
+        super.init(frame: NSRect(origin: .zero, size: size))
         translatesAutoresizingMaskIntoConstraints = false
-        widthAnchor.constraint(equalToConstant: Self.size.width).isActive = true
-        heightAnchor.constraint(equalToConstant: Self.size.height).isActive = true
+        widthAnchor.constraint(equalToConstant: size.width).isActive = true
+        heightAnchor.constraint(equalToConstant: size.height).isActive = true
     }
 
     required init?(coder: NSCoder) { fatalError("not used") }
@@ -180,7 +207,7 @@ final class PaceChartView: NSView {
     override var isFlipped: Bool { true }
 
     private func x(_ t: Double) -> CGFloat {
-        left + CGFloat((t - week.start) / (week.end - week.start)) * (bounds.width - left - right)
+        left + CGFloat((t - t0) / (t1 - t0)) * (bounds.width - left - right)
     }
 
     private func text(_ string: String, at point: NSPoint, alignRight: Bool = false, centred: Bool = false) {
@@ -193,25 +220,31 @@ final class PaceChartView: NSView {
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        let maxPace = max(2, ceil(samples.map { $0.pace }.max() ?? 0))
+        let maxPace = max(2, ceil(runs.flatMap { $0.map { $0.pace } }.max() ?? 0))
         func paceY(_ v: Double) -> CGFloat { paceTop + paceHeight * (1 - CGFloat(v / maxPace)) }
         func percentY(_ v: Double) -> CGFloat { percentTop + percentHeight * (1 - CGFloat(min(100, max(0, v)) / 100)) }
         let plotRight = bounds.width - right
 
-        // Day ticks, from the week's start (the reset's hour of day).
-        let dayFormat = DateFormatter()
-        dayFormat.locale = Locale(identifier: "en_US_POSIX")
-        dayFormat.dateFormat = "EEE"
+        // Ticks: a day each in the week view, from the reset's hour of day; a week each in the all-weeks
+        // view, labelled with the date it began.
+        let tickFormat = DateFormatter()
+        tickFormat.locale = Locale(identifier: "en_US_POSIX")
+        tickFormat.dateFormat = allWeeks ? "MMM d" : "EEE"
+        let step = allWeeks ? QuotaPace.weekMs : 86_400_000
+        let ticks = max(1, Int(((t1 - t0) / step).rounded()))
+        // Labels closer than 40 points would overlap: show every nth.
+        let every = max(1, Int(ceil(40 / ((bounds.width - left - right) / CGFloat(ticks)))))
         Palette.frame.withAlphaComponent(0.5).setStroke()
-        for day in 0..<7 {
-            let t = week.start + Double(day) * 86_400_000
+        for index in 0..<ticks {
+            let t = t0 + Double(index) * step
             let line = NSBezierPath()
             line.move(to: NSPoint(x: x(t), y: paceTop))
             line.line(to: NSPoint(x: x(t), y: percentTop + percentHeight))
             line.lineWidth = 0.5
             line.stroke()
-            let label = dayFormat.string(from: Date(timeIntervalSince1970: t / 1000 + 12 * 3600))
-            text(label, at: NSPoint(x: x(t + 43_200_000), y: percentTop + percentHeight + 5), centred: true)
+            guard index % every == 0 else { continue }
+            let label = tickFormat.string(from: Date(timeIntervalSince1970: t / 1000 + (allWeeks ? 0 : 12 * 3600)))
+            text(label, at: NSPoint(x: x(t + step / 2), y: percentTop + percentHeight + 5), centred: true)
         }
 
         // Frames and scale labels.
@@ -226,8 +259,8 @@ final class PaceChartView: NSView {
         text("100%", at: NSPoint(x: left - 4, y: percentTop - 1), alignRight: true)
         text("0", at: NSPoint(x: left - 4, y: percentTop + percentHeight - 9), alignRight: true)
 
-        // Pace line.
-        if samples.count > 1 {
+        // Pace line, one run per week.
+        for samples in runs where samples.count > 1 {
             let area = NSBezierPath()
             let line = NSBezierPath()
             area.move(to: NSPoint(x: x(samples[0].t), y: paceY(0)))
@@ -241,32 +274,36 @@ final class PaceChartView: NSView {
             Palette.blue.withAlphaComponent(0.18).setFill()
             area.fill()
             Palette.blue.setStroke()
-            line.lineWidth = 1.5
+            line.lineWidth = allWeeks ? 1 : 1.5
             line.lineJoinStyle = .round
             line.stroke()
         }
 
         // Percentage line: a rise is drawn between its two readings, a fall straight down at the reading.
-        let percent = NSBezierPath()
-        percent.move(to: NSPoint(x: x(week.start), y: percentY(0)))
-        var before = QuotaPoint(t: week.start, percent: 0, resets: week.end)
-        for point in week.points {
-            if point.percent < before.percent { percent.line(to: NSPoint(x: x(point.t), y: percentY(before.percent))) }
-            percent.line(to: NSPoint(x: x(point.t), y: percentY(point.percent)))
-            before = point
+        let nowX = x(min(now, t1))
+        var lastPercent = 0.0
+        for week in weeks {
+            let percent = NSBezierPath()
+            percent.move(to: NSPoint(x: x(week.start), y: percentY(0)))
+            var before = QuotaPoint(t: week.start, percent: 0, resets: week.end)
+            for point in week.points {
+                if point.percent < before.percent { percent.line(to: NSPoint(x: x(point.t), y: percentY(before.percent))) }
+                percent.line(to: NSPoint(x: x(point.t), y: percentY(point.percent)))
+                before = point
+            }
+            percent.line(to: NSPoint(x: x(min(now, week.end)), y: percentY(before.percent)))
+            Palette.threshold(before.percent).setStroke()
+            percent.lineWidth = allWeeks ? 1 : 1.5
+            percent.lineJoinStyle = .round
+            percent.stroke()
+            lastPercent = before.percent
         }
-        let nowX = x(min(now, week.end))
-        percent.line(to: NSPoint(x: nowX, y: percentY(before.percent)))
-        Palette.threshold(before.percent).setStroke()
-        percent.lineWidth = 1.5
-        percent.lineJoinStyle = .round
-        percent.stroke()
 
         // The projection at the current pace, to 100% or to the reset.
         if let run = projection {
-            let tip: (t: Double, v: Double) = run.runOut.map { ($0, 100.0) } ?? (week.end, run.atReset)
+            let tip: (t: Double, v: Double) = run.runOut.map { ($0, 100.0) } ?? (t1, run.atReset)
             let dashed = NSBezierPath()
-            dashed.move(to: NSPoint(x: nowX, y: percentY(before.percent)))
+            dashed.move(to: NSPoint(x: nowX, y: percentY(lastPercent)))
             dashed.line(to: NSPoint(x: x(tip.t), y: percentY(tip.v)))
             (run.runOut != nil ? Palette.red : Palette.yellow).setStroke()
             dashed.lineWidth = 1
@@ -275,7 +312,7 @@ final class PaceChartView: NSView {
         }
 
         // Resets pressed, and now.
-        for t in week.drops {
+        for t in weeks.flatMap({ $0.drops }) {
             let line = NSBezierPath()
             line.move(to: NSPoint(x: x(t), y: paceTop))
             line.line(to: NSPoint(x: x(t), y: percentTop + percentHeight))
