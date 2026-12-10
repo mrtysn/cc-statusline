@@ -863,6 +863,7 @@ html[data-theme="light"] {
 }
 .ws-tag {
   font-size: 0.7rem;
+  white-space: nowrap;
   padding: 1px 7px;
   border-radius: 999px;
   background: var(--cbg);
@@ -1134,6 +1135,29 @@ html[data-ws-tasks="tick"] main li > input[type="checkbox"]:disabled {
   font-size: 0.9rem;
   color: var(--cdark);
 }
+.ws-parts {
+  margin: 1rem 0 0.8rem;
+  border: 1px solid var(--ws-rule);
+  border-radius: var(--ws-radius);
+}
+.ws-part {
+  min-width: 0;
+  padding: 12px 14px;
+}
+.ws-part + .ws-part {
+  border-top: 1px solid var(--ws-rule);
+}
+.ws-part__prompt {
+  margin: 0;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.ws-part .ws-options {
+  margin: 0.6rem 0 0.2rem;
+}
+.ws-part .ws-other {
+  margin-top: 0.6rem;
+}
 .ws-other {
   display: block;
   font-size: 0.85rem;
@@ -1161,6 +1185,10 @@ html[data-ws-tasks="tick"] main li > input[type="checkbox"]:disabled {
 .ws-decision-summary td {
   text-align: left;
   vertical-align: top;
+}
+.ws-decision-summary td {
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 .ws-decision-summary .ws-unanswered td:last-child {
   color: var(--cdark);
@@ -1204,6 +1232,8 @@ html[data-theme="dark"] {
   --ws-tone-4: #f2cf6b;
   --ws-tone-5: #c9a7f2;
   --ws-tone-6: #f29bb4;
+  --ws-tone-7: #6fcfdc; 
+  --ws-tone-8: #b7d77a; 
 }
 html[data-theme="light"] {
   --ws-tone-1: #b8461f;
@@ -1212,6 +1242,8 @@ html[data-theme="light"] {
   --ws-tone-4: #8a6300;
   --ws-tone-5: #6d3fc0;
   --ws-tone-6: #a8325a;
+  --ws-tone-7: #12707f; 
+  --ws-tone-8: #55730f; 
 }
 [data-tone="1"] { --ws-tone: var(--ws-tone-1); }
 [data-tone="2"] { --ws-tone: var(--ws-tone-2); }
@@ -1219,6 +1251,8 @@ html[data-theme="light"] {
 [data-tone="4"] { --ws-tone: var(--ws-tone-4); }
 [data-tone="5"] { --ws-tone: var(--ws-tone-5); }
 [data-tone="6"] { --ws-tone: var(--ws-tone-6); }
+[data-tone="7"] { --ws-tone: var(--ws-tone-7); }
+[data-tone="8"] { --ws-tone: var(--ws-tone-8); }
 .ws-tag[data-tone] {
   color: color-mix(in srgb, var(--ws-tone) 75%, var(--cfg)); 
   border-color: color-mix(in srgb, var(--ws-tone) 45%, transparent);
@@ -1454,6 +1488,378 @@ body.ws-wide {
 }
 .ws-card ul {
   margin: 0.4rem 0 0;
+}
+.ws-tree {
+  list-style: none;
+  padding: 0;
+}
+.ws-tree > li {
+  position: relative;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 6px;
+  margin: 0;
+  padding: 3px 0 3px 16px;
+  border-left: 1px solid var(--cmed);
+}
+.ws-tree > li::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 0.95em;
+  width: 11px;
+  border-top: 1px solid var(--cmed);
+}
+.ws-tree > li:last-child {
+  border-left-color: transparent;
+}
+.ws-tree > li:last-child::after {
+  content: "";
+  position: absolute;
+  left: -1px;
+  top: 0;
+  height: 0.95em;
+  border-left: 1px solid var(--cmed);
+}
+.ws-tree > li > small {
+  flex-basis: 100%;
+  color: var(--cdark);
+}
+.ws-tree > li[data-dim] > .ws-levels {
+  opacity: 0.4;
+}
+.ws-tree__group {
+  margin: 0.9rem 0 0.1rem;
+  font: inherit;
+  font-size: 0.8rem;
+  font-weight: 700;
+  color: var(--cdark);
+}
+.ws-tree__group + .ws-tree {
+  margin-top: 0.2rem;
+}
+.ws-levels {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 7px;
+  margin-left: auto;
+  vertical-align: middle;
+}
+.ws-levels > span {
+  position: relative;
+  box-sizing: border-box;
+  width: 9px;
+  height: 9px;
+  border: 1px solid var(--cdark);
+  border-radius: 50%;
+}
+.ws-levels > span + span::before {
+  content: "";
+  position: absolute;
+  right: calc(100% + 1px);
+  top: 50%;
+  width: 7px;
+  border-top: 1px solid var(--cdark);
+}
+.ws-levels > span[data-on] {
+  border-color: var(--ws-tone, var(--cemph));
+  background: var(--ws-tone, var(--cemph));
+}
+.ws-levels > span[data-on] + span[data-on]::before {
+  border-top-color: var(--ws-tone, var(--cemph));
+}
+.ws-skilltree {
+  overflow-x: auto;
+  margin: 1rem 0;
+  scroll-margin-top: 4.5rem;
+}
+.ws-skilltree > svg {
+  display: block;
+  width: 100%;
+  min-width: 46rem;
+  height: auto;
+  font-family: inherit;
+}
+.ws-skilltree text {
+  font-size: 12px;
+  fill: var(--cfg);
+}
+.ws-skilltree a {
+  text-decoration: none;
+}
+.ws-skilltree a:hover text,
+.ws-skilltree a:focus-visible text {
+  fill: var(--clink);
+  text-decoration: underline;
+}
+.ws-skilltree__link,
+.ws-skilltree__chain {
+  fill: none;
+  stroke: var(--cmed);
+  stroke-width: 1;
+}
+.ws-skilltree__node {
+  fill: var(--cbg);
+  stroke: var(--cdark);
+  stroke-width: 1;
+}
+.ws-skilltree__start {
+  fill: var(--cfg);
+  stroke: var(--cbg);
+  stroke-width: 2;
+}
+.ws-skilltree__hub {
+  fill: var(--ws-tone, var(--cemph));
+  stroke: var(--cbg);
+  stroke-width: 2;
+}
+.ws-skilltree__arc {
+  fill: none;
+  stroke: var(--ws-tone, var(--cemph));
+  stroke-width: 3;
+  stroke-linecap: round;
+}
+.ws-skilltree text.ws-skilltree__area {
+  font-weight: 700;
+  fill: var(--ws-tone, var(--cfg));
+}
+.ws-skilltree__node[data-on] {
+  fill: var(--ws-tone, var(--cemph));
+  stroke: var(--ws-tone, var(--cemph));
+}
+.ws-skilltree__chain[data-on],
+.ws-skilltree__link[data-on] {
+  stroke: var(--ws-tone, var(--cemph));
+}
+.ws-skilltree__group {
+  fill: none;
+  stroke: var(--ws-tone, var(--cemph));
+  stroke-width: 2;
+  stroke-linecap: round;
+  opacity: 0.7;
+}
+.ws-skilltree__next {
+  fill: none;
+  stroke: var(--cfg);
+  stroke-width: 1.5;
+}
+.ws-skilltree__hit {
+  fill: none;
+  stroke: transparent;
+  pointer-events: stroke;
+}
+.ws-skilltree[data-live] > svg {
+  cursor: grab;
+  -webkit-user-select: none;
+  user-select: none;
+}
+.ws-skilltree[data-dragging] > svg {
+  cursor: grabbing;
+}
+.ws-skilltree > svg:focus {
+  outline: none;
+}
+.ws-skilltree > svg:focus-visible {
+  outline: 2px solid var(--clink);
+  outline-offset: -2px;
+}
+.ws-skilltree[data-live] a {
+  cursor: pointer;
+}
+.ws-skilltree__item:hover .ws-skilltree__node {
+  stroke: var(--cfg);
+}
+a[data-picked] > .ws-skilltree__item > .ws-skilltree__hit {
+  stroke: color-mix(in srgb, var(--ws-tone, var(--cemph)) 32%, transparent);
+  stroke-linecap: round;
+  opacity: 1;
+}
+.ws-skilltree a[data-picked] > .ws-skilltree__item text {
+  font-weight: 700;
+}
+a[data-picked] > .ws-skilltree__hub {
+  stroke: var(--cfg);
+  stroke-width: 3;
+}
+.ws-skilltree a[data-picked] > text.ws-skilltree__area {
+  text-decoration: underline;
+}
+g:has(> a[data-picked] > .ws-skilltree__hub) > .ws-skilltree__arc {
+  stroke-width: 7;
+}
+.ws-skilltree .ws-chip {
+  margin: 0;
+  letter-spacing: normal;
+  font-weight: 400;
+}
+.ws-skilltree .ws-chip--active {
+  background: var(--cfg);
+  border-color: var(--cfg);
+  color: var(--cbg);
+  font-weight: 400;
+}
+.ws-skilltree__views {
+  display: flex;
+  gap: 0.4rem;
+  margin: 0 0 0.5rem;
+}
+.ws-skilltree__time {
+  display: block;
+  width: 100%;
+  min-width: 46rem;
+  cursor: grab;
+  -webkit-user-select: none;
+  user-select: none;
+  touch-action: pan-y;
+}
+.ws-skilltree[data-dragging] > .ws-skilltree__time {
+  cursor: grabbing;
+}
+.ws-skilltree__time:focus {
+  outline: none;
+}
+.ws-skilltree__time:focus-visible {
+  outline: 2px solid var(--clink);
+  outline-offset: -2px;
+}
+.ws-skilltree:is([data-view="stack"], [data-view="tubes"]) > svg,
+.ws-skilltree:not([data-view="stack"], [data-view="tubes"]) > .ws-skilltree__time {
+  display: none;
+}
+.ws-skilltree__timebar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.75rem;
+  margin: 0.5rem 0 0;
+}
+.ws-skilltree__spans {
+  display: flex;
+  gap: 0.4rem;
+}
+.ws-skilltree__timebar label {
+  display: flex;
+  flex: 1 1 16rem;
+  align-items: center;
+  gap: 0.5rem;
+}
+.ws-skilltree__timebar input[type="range"] {
+  flex: 1;
+  width: auto;
+  min-width: 8rem;
+  margin: 0;
+}
+.ws-skilltree__timebar output {
+  min-width: 5.5rem;
+  font-variant-numeric: tabular-nums;
+}
+.ws-skilltree__readout {
+  min-height: 3.4em;
+  margin: 0.25rem 0 0;
+  color: var(--cdark);
+}
+.ws-skilltree:not([data-view="stack"], [data-view="tubes"]) > .ws-skilltree__timebar,
+.ws-skilltree:not([data-view="stack"], [data-view="tubes"]) > .ws-skilltree__readout {
+  visibility: hidden;
+}
+.ws-skilltree-map {
+  position: fixed;
+  right: 1rem;
+  bottom: 1rem;
+  z-index: 2;
+  display: block;
+  box-sizing: border-box;
+  width: 11rem;
+  height: 11rem;
+  padding: 0;
+  border: 1px solid var(--cmed);
+  border-radius: 50%;
+  background: var(--cbg);
+  overflow: hidden;
+}
+.ws-skilltree-map[hidden] {
+  display: none;
+}
+.ws-skilltree-map:hover,
+.ws-skilltree-map:focus-visible {
+  border-color: var(--clink);
+}
+.ws-skilltree-map > svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+.ws-skilltree-map .ws-skilltree__link,
+.ws-skilltree-map .ws-skilltree__chain {
+  vector-effect: non-scaling-stroke;
+  stroke-width: 0.75px;
+}
+.ws-skilltree-map .ws-skilltree__node {
+  vector-effect: non-scaling-stroke;
+  stroke-width: 0.5px;
+}
+.ws-skilltree-map .ws-skilltree__arc {
+  vector-effect: non-scaling-stroke;
+  stroke-width: 2px;
+}
+.ws-skilltree-map a[data-picked] > .ws-skilltree__item > .ws-skilltree__hit {
+  stroke: color-mix(in srgb, var(--ws-tone, var(--cemph)) 60%, transparent);
+}
+.ws-skilltree-map a[data-current] > .ws-skilltree__item > .ws-skilltree__hit {
+  stroke: var(--cfg);
+  stroke-linecap: round;
+  opacity: 1;
+}
+.ws-skilltree-map g[data-current] > .ws-skilltree__arc {
+  stroke-width: 6px;
+}
+.ws-skilltree-map g[data-current] > a > .ws-skilltree__hub {
+  stroke: var(--cfg);
+  stroke-width: 4;
+}
+@media (max-width: 55rem) {
+  .ws-skilltree-map {
+    width: 3.25rem;
+    height: 3.25rem;
+  }
+}
+@media print {
+  .ws-skilltree-map {
+    display: none;
+  }
+}
+.ws-skilltree__item[data-state="quiet"] > path,
+.ws-skilltree__item[data-state="quiet"] > circle {
+  opacity: 0.4;
+}
+.ws-skilltree__item[data-state="parked"] .ws-skilltree__node[data-on] {
+  fill: var(--cbg);
+  stroke-dasharray: 2 2;
+}
+.ws-skilltree__item[data-state="archive"] .ws-skilltree__node[data-on] {
+  fill: var(--cbg);
+  stroke: var(--cdark);
+}
+.ws-skilltree__item[data-state="archive"] .ws-skilltree__chain[data-on],
+.ws-skilltree__item[data-state="archive"] .ws-skilltree__link[data-on] {
+  stroke: var(--cmed);
+}
+.ws-skilltree__item[data-state="archive"] text {
+  fill: var(--cdark);
+}
+tr:target,
+.ws-card:target {
+  scroll-margin-top: 4.5rem;
+}
+tr:target > td {
+  background: var(--cemphbg);
+}
+.ws-card:target {
+  outline: 2px solid var(--ws-tone, var(--cemph));
+  outline-offset: 2px;
 }
 .ws-filter-bar {
   position: sticky;
@@ -1739,10 +2145,10 @@ body.ws-wide {
 .ws-progress__note:empty {
   display: none;
 }
-.ws-progress > li[data-steps] {
+.ws-progress > li:is([data-steps], [data-detail]) {
   cursor: pointer;
 }
-.ws-progress > li[data-steps] > .ws-progress__head > .ws-progress__name::before {
+.ws-progress > li:is([data-steps], [data-detail]) > .ws-progress__head > .ws-progress__name::before {
   content: "";
   display: inline-block;
   width: 0.4em;
@@ -1753,10 +2159,10 @@ body.ws-wide {
   transform: translateY(-0.12em) rotate(-45deg);
   transition: transform 0.15s ease;
 }
-.ws-progress > li[data-steps][aria-expanded="true"] > .ws-progress__head > .ws-progress__name::before {
+.ws-progress > li:is([data-steps], [data-detail])[aria-expanded="true"] > .ws-progress__head > .ws-progress__name::before {
   transform: translateY(-0.2em) rotate(45deg);
 }
-.ws-progress > li[data-steps]:focus-visible {
+.ws-progress > li:is([data-steps], [data-detail]):focus-visible {
   outline: 2px solid var(--clink);
   outline-offset: 2px;
 }
@@ -1801,7 +2207,85 @@ body.ws-wide {
   background: color-mix(in srgb, var(--clink) 12%, transparent);
 }
 @media (prefers-reduced-motion: reduce) {
-  .ws-progress > li[data-steps] > .ws-progress__head > .ws-progress__name::before { transition: none; }
+  .ws-progress > li:is([data-steps], [data-detail]) > .ws-progress__head > .ws-progress__name::before { transition: none; }
+}
+.ws-progress__detail {
+  grid-column: 2;
+  display: none;
+  gap: 12px;
+  margin-top: 4px;
+  min-width: 0;
+  cursor: default;
+}
+.ws-progress > li[aria-expanded="true"] > .ws-progress__detail {
+  display: grid;
+}
+.ws-progress__compare {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(14rem, 100%), 1fr));
+  gap: 8px;
+}
+.ws-progress__compare > .ws-progress__entry {
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--cmed) 12%, transparent);
+}
+.ws-progress__entry {
+  display: grid;
+  align-content: start;
+  gap: 4px;
+  min-width: 0;
+  margin: 0;
+}
+.ws-progress__when {
+  margin: 0;
+  font-size: 0.7rem;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  font-variant-numeric: tabular-nums;
+  color: var(--cdark);
+}
+.ws-progress__text {
+  margin: 0;
+  font-size: 0.9rem;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
+.ws-progress__images {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.ws-progress__image {
+  display: block;
+  width: min(8rem, 100%);
+  aspect-ratio: 4 / 3;
+  box-sizing: border-box;
+  overflow: hidden;
+  border: 1px solid var(--ws-rule);
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--cmed) 12%, transparent);
+}
+.ws-progress__image:hover {
+  border-color: var(--clink);
+}
+.ws-progress__image:focus-visible {
+  outline: 2px solid var(--clink);
+  outline-offset: 2px;
+}
+.ws-progress__image > img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+.ws-progress__log {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 10px;
 }
 .ws-progress > li.ws-progress__total {
   padding: 12px 14px;
@@ -1813,6 +2297,167 @@ body.ws-wide {
 .ws-progress > li.ws-progress__total .ws-progress__track {
   height: 14px;
   border-radius: 7px;
+}
+.ws-progress__track[data-parts]::before {
+  content: none;
+}
+.ws-progress__part {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: var(--from, 0%);
+  width: var(--size, 0%);
+  box-sizing: border-box;
+  background: color-mix(in srgb, var(--ws-tone) 30%, transparent);
+  transition: left 0.6s ease, width 0.6s ease;
+}
+.ws-progress__part + .ws-progress__part {
+  border-left: 2px solid var(--clight);
+}
+.ws-progress__part::before {
+  content: "";
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: var(--value, 0%);
+  background: var(--ws-tone);
+  transition: width 0.6s ease;
+}
+@media (prefers-reduced-motion: reduce) {
+  .ws-progress__part,
+  .ws-progress__part::before { transition: none; }
+}
+.ws-progress__tags {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  margin-right: auto;
+}
+.ws-progress__stages {
+  grid-column: 2;
+  list-style: none;
+  margin: 0.6rem 0 0;
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 0.8rem;
+}
+.ws-progress__stages > li {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin: 0;
+  padding: 0 6px 0 0;
+}
+.ws-progress__share {
+  font-variant-numeric: tabular-nums;
+  color: var(--cdark);
+  white-space: nowrap;
+}
+.ws-progress__stages > li[data-open] .ws-progress__share,
+.ws-progress__reasons > ul > li[data-open] .ws-progress__figures {
+  color: var(--cfg);
+  font-weight: 600;
+}
+.ws-ring {
+  flex: none;
+  box-sizing: border-box;
+  position: relative;
+  display: inline-block;
+  width: 1.15em;
+  height: 1.15em;
+  border-radius: 50%;
+  background: conic-gradient(var(--ws-tone) var(--value, 0%), color-mix(in srgb, var(--ws-tone) 28%, transparent) 0);
+  -webkit-mask: radial-gradient(circle, transparent 0.32em, #000 calc(0.32em + 0.5px));
+  mask: radial-gradient(circle, transparent 0.32em, #000 calc(0.32em + 0.5px));
+}
+.ws-ring[data-done] {
+  background: var(--ws-tone);
+  -webkit-mask: none;
+  mask: none;
+}
+.ws-ring[data-done]::after {
+  content: "";
+  position: absolute;
+  left: 0.4em;
+  top: 0.18em;
+  width: 0.22em;
+  height: 0.44em;
+  border: solid var(--clight);
+  border-width: 0 0.12em 0.12em 0;
+  transform: rotate(45deg);
+}
+.ws-progress__reasons {
+  grid-column: 2;
+  min-width: 0;
+  margin-top: 0.6rem;
+  font-size: 0.85rem;
+}
+.ws-progress__reasons > summary {
+  cursor: pointer;
+  color: var(--cdark);
+  min-height: 24px;
+}
+.ws-progress__reasons > ul {
+  list-style: none;
+  margin: 0.4rem 0 0;
+  padding: 0;
+  display: grid;
+  gap: 10px;
+}
+.ws-progress__reasons > ul > li {
+  display: grid;
+  grid-template-columns: 5.5rem minmax(0, 1fr);
+  gap: 4px 12px;
+  align-items: baseline;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.ws-progress__reasons > ul > li > .ws-tag {
+  justify-self: start;
+}
+.ws-progress__reasons > ul > li > :not(.ws-tag) {
+  grid-column: 2;
+  min-width: 0;
+}
+.ws-progress__reasons .ws-progress__head {
+  align-items: center;
+}
+.ws-progress__reasons .ws-progress__name {
+  flex: 1 1 14rem;
+  font-size: inherit;
+  font-weight: 400;
+  color: var(--cfg);
+}
+.ws-progress__reasons .ws-progress__name:empty {
+  display: none;
+}
+.ws-progress__reasons .ws-progress__figures {
+  flex: none;
+  max-width: 100%;
+  font-size: inherit;
+}
+.ws-progress__changes {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.ws-progress__changes > li {
+  margin: 0;
+  padding: 1px 8px;
+  border: 1px solid var(--ws-rule);
+  border-radius: 0.6rem;
+  font-size: 0.75rem;
+}
+.ws-progress__amount {
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+  color: var(--cfg);
+  white-space: nowrap;
 }
 .ws-links {
   list-style: none;
@@ -2352,36 +2997,68 @@ body.ws-deck > main > section.ws-slide--quote cite {
     display: none;
   }
 }
-.ws-fontpick {
-  position: fixed;
-  top: 0.5rem;
-  right: 0.75rem;
-  z-index: 20;
-  padding: 0.15rem 0.5rem;
-  border: var(--border);
-  border-radius: 0.4rem;
-  background: var(--clight);
-  color: var(--cdark);
+.ws-settings,
+.ws-settings[open] {
+  width: auto;
+  margin: 0.8rem 0 0;
+  padding: 0;
+  overflow: visible;
+  outline: 0;
+  border-radius: 0;
   font: 12px/1.4 system-ui, sans-serif;
+  color: var(--cdark);
 }
-.ws-fontpick:hover,
-.ws-fontpick:focus-within {
-  border-color: var(--clink);
+body > .ws-settings {
+  max-width: var(--width);
+  margin: 2rem auto 1rem;
 }
-.ws-fontpick select {
+.ws-settings summary,
+.ws-settings summary:hover,
+.ws-settings[open] summary {
+  box-shadow: none;
+  filter: none;
+  color: var(--cdark);
+}
+.ws-settings summary {
+  display: inline-block;
+  min-height: 24px;
+  line-height: 24px;
+  cursor: pointer;
+  list-style: none;
+}
+.ws-settings summary::-webkit-details-marker {
+  display: none;
+}
+.ws-settings summary::before {
+  content: "\25B8\00A0";
+}
+.ws-settings[open] summary::before {
+  content: "\25BE\00A0";
+}
+.ws-settings summary:hover,
+.ws-settings summary:focus-visible {
+  color: var(--clink);
+}
+.ws-settings label {
+  display: block;
+  margin-top: 0.3rem;
+}
+.ws-settings select {
   margin-left: 0.25rem;
-  border: 0;
-  background: transparent;
-  color: inherit;
+  min-height: 24px;
+  border: var(--border);
+  border-radius: 0.3rem;
+  background: var(--clight);
+  color: var(--cfg);
   font: inherit;
 }
 @media (max-width: 40rem) {
-  .ws-fontpick {
-    display: none;
+  .ws-settings select {
+    font-size: 16px;
   }
 }
 @media print {
-  .ws-fontpick {
+  .ws-settings {
     display: none;
   }
 }
