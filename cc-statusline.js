@@ -1852,6 +1852,52 @@ function runReporter(script, args) {
   });
 }
 
+// ---- Pace by model -------------------------------------------------------
+// The Usage window's pace chart can split the weekly limit by model. The quota readings are one
+// all-models percentage, so the split is priced from the transcripts: the list-price cost of every
+// hour since the first quota week, per model, from report-token-use.py's hourly slices. Only the
+// hours that spent something are kept: { read_at, slices: [[ms, { model: dollars }], ...] }.
+const PACE_MODELS_FILE = join(CACHE_DIR, 'pace-models.json');
+const PACE_MODELS_LOCK = join(CACHE_DIR, 'pace-models.lock');
+const PACE_MODELS_MS = 30 * 60000;
+const PACE_MODELS_STALE_MS = 300000;
+
+async function refreshPaceModels(force) {
+  const now = Date.now();
+  let previous = null;
+  try {
+    previous = JSON.parse(readFileSync(PACE_MODELS_FILE, 'utf8'));
+  } catch {}
+  if (!force && previous?.read_at && now - previous.read_at < PACE_MODELS_MS) return;
+  try {
+    if (now - statSync(PACE_MODELS_LOCK).mtimeMs > PACE_MODELS_STALE_MS) unlinkSync(PACE_MODELS_LOCK);
+  } catch {}
+  try {
+    mkdirSync(CACHE_DIR, { recursive: true });
+    closeSync(openSync(PACE_MODELS_LOCK, 'wx'));
+  } catch {
+    return;
+  }
+  try {
+    const dir = agentsSharedDir();
+    if (!dir) throw new Error('AGENTS_SHARED_DIR is not set in paths.local.sh');
+    const first = readQuotaReadings().find((r) => r.seven_resets);
+    if (!first) throw new Error('no quota readings yet');
+    const from = new Date(first.seven_resets - 7 * 86400000).toISOString();
+    const out = await runReporter(join(dir, 'scripts', 'report-token-use.py'), ['--daily-from', from, '--slice-hours', '1', '--top', '1']);
+    const slices = (out.days ?? []).filter((d) => d.cost > 0).map((d) => [Date.parse(d.from), d.models]);
+    const tmp = `${PACE_MODELS_FILE}.${process.pid}.tmp`;
+    writeFileSync(tmp, JSON.stringify({ read_at: Date.now(), slices }));
+    renameSync(tmp, PACE_MODELS_FILE);
+  } catch (err) {
+    logError(`pace-models: ${err.message}`);
+  } finally {
+    try {
+      unlinkSync(PACE_MODELS_LOCK);
+    } catch {}
+  }
+}
+
 async function refreshLeaderboard() {
   const now = Date.now();
   const previous = readLeaderboard();
@@ -2103,6 +2149,8 @@ if (process.argv[2] === 'live') {
   if (Date.now() - (readApiCreditCache()?.fetched_at ?? 0) >= MANUAL_MIN_MS) {
     refreshApiCredit().catch((err) => logError(`api-credit: ${err.message}`));
   }
+} else if (process.argv[2] === 'refresh-pace-models') {
+  refreshPaceModels(process.argv.includes('--force')).catch((err) => logError(`pace-models: ${err.message}`));
 } else if (process.argv[2] === 'refresh-leaderboard') {
   refreshLeaderboard().catch((err) => logError(`leaderboard: ${err.message}`));
 } else if (process.argv[2] === '--refresh-usage') {

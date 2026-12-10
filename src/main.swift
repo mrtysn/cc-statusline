@@ -401,6 +401,22 @@ func refreshLeaderboardOnce() {
     }
 }
 
+/// Rebuilds pace-models.json (the hourly per-model spend the Usage window's pace split reads) once; the
+/// script gates it to one run per 30 minutes and takes about a minute, so call it off the main thread.
+func refreshPaceModelsOnce() {
+    let script = repoDir.appendingPathComponent("cc-statusline.js")
+    guard fm.isExecutableFile(atPath: script.path) else { return }
+    let task = scriptProcess(script, ["refresh-pace-models"])
+    task.standardOutput = FileHandle.nullDevice
+    task.standardError = FileHandle.nullDevice
+    do {
+        try task.run()
+        task.waitUntilExit()
+    } catch {
+        log("pace models refresh failed: \(error.localizedDescription)")
+    }
+}
+
 /// Fetches the account's usage once, for the Fable quota: it only moves while
 /// Fable runs, and a Fable session keeps the shared cache fresh by itself, so
 /// one reading at launch covers the rest. Blocks; call it off the main thread.
@@ -4979,11 +4995,58 @@ final class UsageWindow: NSWindowController {
     var readings: () -> [QuotaPoint] = { QuotaPace.load() }
     /// The pace chart shows every week the readings cover instead of the current one; kept across launches.
     var paceAllWeeks = UserDefaults.standard.bool(forKey: "paceAllWeeks")
+    /// The models the pace chart splits the weekly limit by; none draws the readings alone. Kept across launches.
+    var paceModels: Set<PaceModel> = Set((UserDefaults.standard.stringArray(forKey: "paceModels") ?? []).compactMap { PaceModel(rawValue: $0) })
+    /// The hourly per-model spend the split is priced from; the self-test swaps in made-up hours.
+    var modelSpend: () -> ModelSpend? = { QuotaPace.loadModelSpend() }
+    private var loadingModelSpend = false
+
+    @objc private func togglePaceModel(_ sender: NSButton) {
+        guard let id = sender.identifier?.rawValue, let model = PaceModel(rawValue: id) else { return }
+        if sender.state == .on { paceModels.insert(model) } else { paceModels.remove(model) }
+        UserDefaults.standard.set(paceModels.map { $0.rawValue }.sorted(), forKey: "paceModels")
+        redraw()
+    }
+
+    /// The spend file is rebuilt in the background when a model is ticked and it is missing or older than the
+    /// script's 30-minute gate; the window redraws when the file lands.
+    private func refreshModelSpendIfNeeded(_ spend: ModelSpend?) {
+        guard !paceModels.isEmpty, !loadingModelSpend, onQuery != nil else { return }
+        let age = spend.map { Date().timeIntervalSince1970 * 1000 - $0.readAt } ?? .infinity
+        guard age > 30 * 60 * 1000 else { return }
+        loadingModelSpend = true
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            refreshPaceModelsOnce()
+            DispatchQueue.main.async {
+                self?.loadingModelSpend = false
+                self?.redraw()
+            }
+        }
+    }
 
     @objc private func togglePaceWeeks() {
         paceAllWeeks.toggle()
         UserDefaults.standard.set(paceAllWeeks, forKey: "paceAllWeeks")
         redraw()
+    }
+
+    /// "Split by model" and one checkbox per family, each in its own colour, to tick any number of them.
+    private func modelBoxes() -> NSView {
+        let stack = NSStackView()
+        stack.orientation = .horizontal
+        stack.spacing = 12
+        stack.addArrangedSubview(label("Split by model", Palette.dim, size: 11))
+        for model in PaceModel.allCases {
+            let box = NSButton(checkboxWithTitle: "", target: self, action: #selector(togglePaceModel(_:)))
+            box.identifier = NSUserInterfaceItemIdentifier(model.rawValue)
+            box.attributedTitle = NSAttributedString(string: model.title, attributes: [
+                .foregroundColor: model.colour, .font: NSFont.systemFont(ofSize: 11),
+            ])
+            box.state = paceModels.contains(model) ? .on : .off
+            box.controlSize = .small
+            stack.addArrangedSubview(box)
+        }
+        return stack
     }
 
     /// How fast the weekly limit has been filling, as a chart and a sentence about where it leads: the current
@@ -4996,7 +5059,19 @@ final class UsageWindow: NSWindowController {
         spanRow(label(paceAllWeeks ? "PACE, ALL WEEKS (points of the weekly limit per hour, and the percentage)"
                                    : "PACE THIS WEEK (points of the weekly limit per hour, and the percentage)", Palette.dim, size: 11),
                 button: button(paceAllWeeks ? "Show this week" : "Show all weeks", #selector(togglePaceWeeks)))
-        spanRow(PaceChartView(weeks: weeks, now: now, allWeeks: paceAllWeeks))
+        spanRow(modelBoxes())
+        let spend = modelSpend()
+        refreshModelSpendIfNeeded(spend)
+        let chosen = PaceModel.allCases.filter { paceModels.contains($0) }
+        var splits: [QuotaPace.Split] = []
+        var calibration: QuotaPace.Calibration?
+        if !chosen.isEmpty, let spend = spend,
+            let found = QuotaPace.calibrate(spend.slices, week: current, now: now, fableUsed: shownUsage?.fable_share?.used)
+        {
+            calibration = found
+            splits = weeks.map { QuotaPace.split($0, slices: spend.slices, models: chosen, calibration: found, now: now) }
+        }
+        spanRow(PaceChartView(weeks: weeks, now: now, allWeeks: paceAllWeeks, splits: splits, models: splits.isEmpty ? [] : chosen))
         var parts: [String] = []
         if paceAllWeeks {
             let peak = weeks.flatMap { week in QuotaPace.series(week, now: min(now, week.end)) }.max { $0.pace < $1.pace }
@@ -5017,9 +5092,25 @@ final class UsageWindow: NSWindowController {
             }
         }
         spanRow(label(parts.joined(separator: " · "), Palette.dim, size: 11))
-        spanRow(label(paceAllWeeks ? "blue: pace · line below: weekly percentage, a week from the left tick to the next · orange: a reset pressed"
-                                   : "blue: pace · white: weekly percentage · dashed: at the current pace · orange: a reset pressed",
-                      Palette.dim, size: 10))
+        if !paceModels.isEmpty {
+            if let found = calibration {
+                spanRow(label(String(format: "model split is an estimate: $%.0f of list-price spend fills the limit, ", found.cap)
+                    + (found.measured ? String(format: "Fable counts ×%.1f (from the account's Fable share)", found.fableWeight)
+                                      : "Fable at its list price (the account's Fable share is not known)"), Palette.dim, size: 10))
+            } else {
+                spanRow(label(spend == nil ? "model split: reading the transcripts…" : "model split: not enough spend this week to estimate", Palette.dim, size: 10))
+            }
+        }
+        let legend: String
+        if !paceModels.isEmpty {
+            legend = "colours: estimated points per model · white line: the real readings · orange: a reset pressed"
+                + (paceAllWeeks ? "" : " · dashed: real pace to come")
+        } else if paceAllWeeks {
+            legend = "blue: pace · line below: weekly percentage, a week from the left tick to the next · orange: a reset pressed"
+        } else {
+            legend = "blue: pace · white: weekly percentage · dashed: at the current pace · orange: a reset pressed"
+        }
+        spanRow(label(legend, Palette.dim, size: 10))
     }
 
     func update(_ usage: UsageSummary?, weekly: FableQuota? = nil) {
@@ -5122,6 +5213,9 @@ final class UsageWindow: NSWindowController {
         defer { try? FileManager.default.removeItem(at: creditFile) }
         let window = UsageWindow()
         window.readings = { QuotaPace.fixture(now: nowMs, weeksBack: 3) }
+        window.modelSpend = { ModelSpend(readAt: nowMs, slices: QuotaPace.fixtureSlices(now: nowMs, weeksBack: 3)) }
+        window.paceModels = Set((ProcessInfo.processInfo.environment["CC_SESSIONS_USAGE_PACE_MODELS"] ?? "")
+            .split(separator: ",").compactMap { PaceModel(rawValue: String($0)) })
         window.paceAllWeeks = ProcessInfo.processInfo.environment["CC_SESSIONS_USAGE_PACE_ALL"] == "1"
         window.update(usage, weekly: FableQuota(percent: 1, resets_at: nowMs + 5 * 86400000, read_at: nil))
         var problems: [String] = QuotaPace.selfTestProblems()

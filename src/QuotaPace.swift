@@ -162,6 +162,173 @@ enum QuotaPace {
         if weeks(many).count != 4 { problems.append("four weeks of readings gave \(weeks(many).count) weeks") }
         if weeks(many).map({ $0.end }) != weeks(many).map({ $0.end }).sorted() { problems.append("weeks are not oldest first") }
         if week(readings, now: readings.last!.resets! + 1) != nil { problems.append("a finished week was shown") }
+        return problems + modelSelfTestProblems()
+    }
+}
+
+// MARK: - Split by model
+
+/// The model families the weekly limit is spent on, as the pace chart splits them.
+enum PaceModel: String, CaseIterable {
+    case opus, sonnet, fable, haiku
+
+    var title: String { rawValue.capitalized }
+
+    var colour: NSColor {
+        switch self {
+        case .opus: return NSColor(srgbRed: 0.62, green: 0.55, blue: 0.95, alpha: 1)
+        case .sonnet: return NSColor(srgbRed: 0.40, green: 0.78, blue: 0.72, alpha: 1)
+        case .fable: return NSColor(srgbRed: 0.95, green: 0.62, blue: 0.78, alpha: 1)
+        case .haiku: return NSColor(srgbRed: 0.62, green: 0.66, blue: 0.72, alpha: 1)
+        }
+    }
+
+    /// "claude-opus-5-5" is Opus; an id of no family is left out.
+    static func of(_ id: String) -> PaceModel? { allCases.first { id.contains($0.rawValue) } }
+}
+
+/// One hour of list-price spend per model, from pace-models.json.
+struct ModelSlice {
+    let t: Double
+    let spend: [PaceModel: Double]
+}
+
+struct ModelSpend {
+    let readAt: Double
+    let slices: [ModelSlice]
+}
+
+extension QuotaPace {
+    static let hourMs: Double = 3_600_000
+
+    static func loadModelSpend(_ file: URL = cacheDir.appendingPathComponent("pace-models.json")) -> ModelSpend? {
+        guard let data = try? Data(contentsOf: file),
+            let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+            let readAt = (object["read_at"] as? NSNumber)?.doubleValue,
+            let rows = object["slices"] as? [[Any]]
+        else { return nil }
+        var slices: [ModelSlice] = []
+        for row in rows {
+            guard row.count == 2, let t = (row[0] as? NSNumber)?.doubleValue, let costs = row[1] as? [String: Any] else { continue }
+            var spend: [PaceModel: Double] = [:]
+            for (id, cost) in costs {
+                if let model = PaceModel.of(id), let dollars = (cost as? NSNumber)?.doubleValue { spend[model, default: 0] += dollars }
+            }
+            slices.append(ModelSlice(t: t, spend: spend))
+        }
+        return ModelSpend(readAt: readAt, slices: slices)
+    }
+
+    /// What turns a model's list-price dollars into points of the weekly limit.
+    struct Calibration {
+        /// List-price dollars (Fable's counted at its weight) that fill the weekly limit.
+        let cap: Double
+        /// How many times its list price Fable counts in the limit.
+        let fableWeight: Double
+        /// True when the account's own Fable share fixed the weight; false when it is assumed to be 1.
+        let measured: Bool
+    }
+
+    /// The current week gives two equations: the percentage is the other models' spend plus Fable's
+    /// weighted spend over the cap, and the account says how many of those points are Fable's. With both
+    /// known the cap and the weight follow; without the Fable share, Fable is taken at its list price.
+    static func calibrate(_ slices: [ModelSlice], week: Week, now: Double, fableUsed: Double?) -> Calibration? {
+        guard let percent = week.points.last?.percent, percent > 0 else { return nil }
+        let since = week.drops.last ?? week.start
+        var fable = 0.0
+        var others = 0.0
+        for slice in slices where slice.t >= since && slice.t < now {
+            for (model, dollars) in slice.spend { if model == .fable { fable += dollars } else { others += dollars } }
+        }
+        if let used = fableUsed, fable > 20, others > 20, percent - used > 3 {
+            let cap = 100 * others / (percent - used)
+            return Calibration(cap: cap, fableWeight: used * cap / (100 * fable), measured: true)
+        }
+        guard others + fable > 0 else { return nil }
+        return Calibration(cap: 100 * (others + fable) / percent, fableWeight: 1, measured: false)
+    }
+
+    /// One week's estimated points per selected model, hour by hour.
+    struct Split {
+        /// Points an hour over the trailing 6 hours, per model in the order asked.
+        let pace: [(t: Double, values: [Double])]
+        /// Points used since the week began, per model; a reset pressed scales them to the percentage left.
+        let cumulative: [(t: Double, values: [Double])]
+    }
+
+    static func split(_ week: Week, slices: [ModelSlice], models: [PaceModel], calibration: Calibration, now: Double) -> Split {
+        let end = min(now, week.end)
+        let bins = max(0, Int(ceil((end - week.start) / hourMs)))
+        var points = Array(repeating: Array(repeating: 0.0, count: bins), count: models.count)
+        for slice in slices where slice.t >= week.start && slice.t < end {
+            let bin = Int((slice.t - week.start) / hourMs)
+            guard bin < bins else { continue }
+            for (k, model) in models.enumerated() {
+                let weight = model == .fable ? calibration.fableWeight : 1
+                points[k][bin] += (slice.spend[model] ?? 0) * weight / calibration.cap * 100
+            }
+        }
+        var factors: [Int: Double] = [:]
+        var before = 0.0
+        for point in week.points {
+            if point.percent < before, before > 0 { factors[Int((point.t - week.start) / hourMs)] = point.percent / before }
+            before = point.percent
+        }
+        var total = Array(repeating: 0.0, count: models.count)
+        var pace: [(t: Double, values: [Double])] = []
+        var cumulative: [(t: Double, values: [Double])] = []
+        for bin in 0..<bins {
+            if let factor = factors[bin] { total = total.map { $0 * factor } }
+            for k in models.indices { total[k] += points[k][bin] }
+            let span = Double(min(6, bin + 1))
+            let rates = models.indices.map { k in (max(0, bin - 5)...bin).reduce(0.0) { $0 + points[k][$1] } / span }
+            let t = min(week.start + Double(bin + 1) * hourMs, end)
+            pace.append((t, rates))
+            cumulative.append((t, total))
+        }
+        return Split(pace: pace, cumulative: cumulative)
+    }
+
+    /// Hourly spend for the fixture weeks: the same spend every day, so the estimate is checkable.
+    static func fixtureSlices(now: Double, weeksBack: Int) -> [ModelSlice] {
+        let end = now + 5 * 86_400_000
+        var slices: [ModelSlice] = []
+        var t = end - Double(weeksBack + 1) * weekMs
+        while t < now {
+            let hour = Int(t / hourMs) % 24
+            if hour >= 8 && hour < 20 {
+                slices.append(ModelSlice(t: t, spend: [.opus: 6, .sonnet: 4, .fable: 1.5, .haiku: 0.1]))
+            }
+            t += hourMs
+        }
+        return slices
+    }
+
+    static func modelSelfTestProblems() -> [String] {
+        var problems: [String] = []
+        let start = 1_000_000_000_000.0
+        let end = start + weekMs
+        // A week at a cap of $2000 where Fable counts twice: 1360 of other spend is 68 points, 270 of Fable is 27.
+        var slices: [ModelSlice] = []
+        for hour in 0..<100 { slices.append(ModelSlice(t: start + Double(hour) * hourMs, spend: [.opus: 13.6, .fable: 2.7])) }
+        let week = Week(start: start, end: end, points: [QuotaPoint(t: start + 100 * hourMs, percent: 95, resets: end)], drops: [])
+        guard let calibration = calibrate(slices, week: week, now: start + 100 * hourMs, fableUsed: 27) else { return ["no calibration"] }
+        if abs(calibration.cap - 2000) > 1 { problems.append("cap was \(calibration.cap), want 2000") }
+        if abs(calibration.fableWeight - 2) > 0.01 { problems.append("Fable weight was \(calibration.fableWeight), want 2") }
+        let stacked = split(week, slices: slices, models: [.opus, .fable], calibration: calibration, now: start + 100 * hourMs)
+        if let last = stacked.cumulative.last, abs(last.values.reduce(0, +) - 95) > 0.5 {
+            problems.append("the models' points add to \(last.values.reduce(0, +)), want 95")
+        }
+        if let last = stacked.cumulative.last, abs(last.values[1] - 27) > 0.5 { problems.append("Fable's points were \(last.values[1]), want 27") }
+        let unmeasured = calibrate(slices, week: week, now: start + 100 * hourMs, fableUsed: nil)
+        if unmeasured?.measured != false || unmeasured?.fableWeight != 1 { problems.append("no Fable share must leave the weight at 1") }
+        let fell = Week(start: start, end: end, points: [QuotaPoint(t: start + 50 * hourMs, percent: 40, resets: end),
+                                                         QuotaPoint(t: start + 60 * hourMs, percent: 10, resets: end)], drops: [start + 60 * hourMs])
+        let afterReset = split(fell, slices: slices, models: [.opus], calibration: calibration, now: start + 61 * hourMs)
+        if let value = afterReset.cumulative.last?.values[0], value > 40 { problems.append("a reset left \(value) points of Opus, want less than 40") }
+        if PaceModel.of("claude-opus-5-5") != .opus || PaceModel.of("claude-haiku-5-5") != .haiku || PaceModel.of("gpt-4") != nil {
+            problems.append("model families are not matched")
+        }
         return problems
     }
 }
@@ -175,6 +342,9 @@ final class PaceChartView: NSView {
     /// Only the single-week view projects.
     private let projection: QuotaPace.Projection?
     private let allWeeks: Bool
+    /// The estimated per-model points, one per week, for the models ticked; empty draws the readings alone.
+    private let splits: [QuotaPace.Split]
+    private let models: [PaceModel]
     private let t0: Double
     private let t1: Double
 
@@ -187,10 +357,12 @@ final class PaceChartView: NSView {
     private let percentHeight: CGFloat = 76
 
     /// `weeks` is the current week alone, or every week the readings cover (`allWeeks`).
-    init(weeks: [QuotaPace.Week], now: Double, allWeeks: Bool) {
+    init(weeks: [QuotaPace.Week], now: Double, allWeeks: Bool, splits: [QuotaPace.Split] = [], models: [PaceModel] = []) {
         self.weeks = weeks
         self.now = now
         self.allWeeks = allWeeks
+        self.splits = splits
+        self.models = models
         runs = weeks.map { QuotaPace.series($0, now: min(now, $0.end)) }
         projection = allWeeks ? nil : weeks.last.flatMap { QuotaPace.projection($0, now: now) }
         t0 = weeks.first?.start ?? 0
@@ -220,7 +392,8 @@ final class PaceChartView: NSView {
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        let maxPace = max(2, ceil(runs.flatMap { $0.map { $0.pace } }.max() ?? 0))
+        let stackedPace = splits.flatMap { $0.pace.map { $0.values.reduce(0, +) } }
+        let maxPace = max(2, ceil(max(runs.flatMap { $0.map { $0.pace } }.max() ?? 0, stackedPace.max() ?? 0)))
         func paceY(_ v: Double) -> CGFloat { paceTop + paceHeight * (1 - CGFloat(v / maxPace)) }
         func percentY(_ v: Double) -> CGFloat { percentTop + percentHeight * (1 - CGFloat(min(100, max(0, v)) / 100)) }
         let plotRight = bounds.width - right
@@ -259,6 +432,26 @@ final class PaceChartView: NSView {
         text("100%", at: NSPoint(x: left - 4, y: percentTop - 1), alignRight: true)
         text("0", at: NSPoint(x: left - 4, y: percentTop + percentHeight - 9), alignRight: true)
 
+        // The ticked models, stacked: points an hour above, points used so far below.
+        func stack(_ rows: [(t: Double, values: [Double])], y: (Double) -> CGFloat) {
+            guard rows.count > 1 else { return }
+            for (k, model) in models.enumerated() {
+                let area = NSBezierPath()
+                let lower = rows.map { $0.values[..<k].reduce(0, +) }
+                area.move(to: NSPoint(x: x(rows[0].t), y: y(lower[0])))
+                for (i, row) in rows.enumerated() { area.line(to: NSPoint(x: x(row.t), y: y(lower[i] + row.values[k]))) }
+                for i in rows.indices.reversed() { area.line(to: NSPoint(x: x(rows[i].t), y: y(lower[i]))) }
+                area.close()
+                model.colour.withAlphaComponent(0.6).setFill()
+                area.fill()
+            }
+        }
+        for split in splits {
+            stack(split.pace, y: paceY)
+            stack(split.cumulative, y: percentY)
+        }
+        let readingsOnly = models.isEmpty
+
         // Pace line, one run per week.
         for samples in runs where samples.count > 1 {
             let area = NSBezierPath()
@@ -271,10 +464,12 @@ final class PaceChartView: NSView {
             }
             area.line(to: NSPoint(x: x(samples.last!.t), y: paceY(0)))
             area.close()
-            Palette.blue.withAlphaComponent(0.18).setFill()
-            area.fill()
-            Palette.blue.setStroke()
-            line.lineWidth = allWeeks ? 1 : 1.5
+            if readingsOnly {
+                Palette.blue.withAlphaComponent(0.18).setFill()
+                area.fill()
+            }
+            (readingsOnly ? Palette.blue : Palette.text.withAlphaComponent(0.85)).setStroke()
+            line.lineWidth = allWeeks || !readingsOnly ? 1 : 1.5
             line.lineJoinStyle = .round
             line.stroke()
         }
