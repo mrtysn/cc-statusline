@@ -42,7 +42,7 @@ let package = Package(
                 .product(name: "MacAppStyle", package: "project-lifecycle"),
             ],
             path: "src",
-            sources: ["main.swift", "ITermTabs.swift", "Durations.swift"]
+            sources: ["main.swift", "ITermTabs.swift", "Durations.swift", "QuotaPace.swift"]
         ),
     ],
     swiftLanguageModes: [.v5]

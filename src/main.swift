@@ -4975,6 +4975,30 @@ final class UsageWindow: NSWindowController {
         spanRow(label(parts.joined(separator: " · "), colour, size: 11))
     }
 
+    /// The readings the pace chart draws; the self-test swaps in a made-up week.
+    var readings: () -> [QuotaPoint] = { QuotaPace.load() }
+
+    /// How fast the weekly limit has been filling, as a chart and a sentence about where it leads.
+    private func paceSection(now: Double) {
+        guard let week = QuotaPace.week(readings(), now: now), week.points.count > 1 else { return }
+        heading("PACE THIS WEEK (points of the weekly limit per hour, and the percentage)")
+        spanRow(PaceChartView(week: week, now: now))
+        var parts: [String] = []
+        let rate = QuotaPace.pace(week, at: now)
+        parts.append(String(format: "%.1f points an hour over the last 6 h", rate))
+        if let run = QuotaPace.projection(week, now: now) {
+            if let out = run.runOut {
+                parts.append("at that pace 100% \(plainMoment(out)), in \(until(out)), before the reset")
+            } else {
+                parts.append("at that pace \(Int(run.atReset.rounded()))% at the reset")
+            }
+        } else {
+            parts.append("too slow to project")
+        }
+        spanRow(label(parts.joined(separator: " · "), Palette.dim, size: 11))
+        spanRow(label("blue: pace · white: weekly percentage · dashed: at the current pace · orange: a reset pressed", Palette.dim, size: 10))
+    }
+
     func update(_ usage: UsageSummary?, weekly: FableQuota? = nil) {
         shownUsage = usage
         shownWeekly = weekly
@@ -4993,6 +5017,7 @@ final class UsageWindow: NSWindowController {
             row("this week", bar: current, "\(Int(current.rounded()))% used",
                 week.resets_at.map { "resets \(plainMoment($0))" } ?? "")
         }
+        paceSection(now: Date().timeIntervalSince1970 * 1000)
         if let usage = usage {
             if let share = usage.fable_share {
                 heading("FABLE (inside the weekly limit)")
@@ -5073,8 +5098,9 @@ final class UsageWindow: NSWindowController {
         try? credit.write(to: creditFile, atomically: true, encoding: .utf8)
         defer { try? FileManager.default.removeItem(at: creditFile) }
         let window = UsageWindow()
+        window.readings = { QuotaPace.fixture(now: nowMs) }
         window.update(usage, weekly: FableQuota(percent: 1, resets_at: nowMs + 5 * 86400000, read_at: nil))
-        var problems: [String] = []
+        var problems: [String] = QuotaPace.selfTestProblems()
         if window.grid.numberOfRows < 16 { problems.append("usage window drew \(window.grid.numberOfRows) rows, want 16 or more") }
         if let content = window.window?.contentView {
             content.layoutSubtreeIfNeeded()
