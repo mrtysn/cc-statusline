@@ -4819,6 +4819,8 @@ enum UsageSource: Int, Hashable {
 final class UsageWindow: NSWindowController {
     /// Replaced on every update: NSGridView refuses to remove a row that holds merged cells.
     fileprivate var grid = NSGridView()
+    /// Holds the grid in a scroll view, so a window kept to the screen's height still reaches every row.
+    fileprivate let page = FlippedView()
     /// Runs the queries for these sources and calls back when done; set by the app.
     var onQuery: ((Set<UsageSource>, @escaping () -> Void) -> Void)?
     private var querying: Set<UsageSource> = []
@@ -4840,21 +4842,29 @@ final class UsageWindow: NSWindowController {
         guard let content = window.contentView else { return }
         content.wantsLayer = true
         content.layer?.backgroundColor = Palette.background.cgColor
+        let scroll = NSScrollView(frame: content.bounds)
+        scroll.autoresizingMask = [.width, .height]
+        scroll.hasVerticalScroller = true
+        scroll.drawsBackground = false
+        scroll.autohidesScrollers = true
+        scroll.documentView = page
+        page.appearance = NSAppearance(named: .darkAqua)
+        page.wantsLayer = true
+        page.layer?.backgroundColor = Palette.background.cgColor
+        content.addSubview(scroll)
         update(nil)
     }
 
     private func installFreshGrid() {
-        guard let content = window?.contentView else { return }
         grid.removeFromSuperview()
         grid = NSGridView()
         grid.rowSpacing = 6
         grid.columnSpacing = 12
         grid.translatesAutoresizingMaskIntoConstraints = false
-        content.addSubview(grid)
+        page.addSubview(grid)
         NSLayoutConstraint.activate([
-            grid.topAnchor.constraint(equalTo: content.topAnchor, constant: 18),
-            grid.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 18),
-            grid.trailingAnchor.constraint(lessThanOrEqualTo: content.trailingAnchor, constant: -18),
+            grid.topAnchor.constraint(equalTo: page.topAnchor, constant: 18),
+            grid.leadingAnchor.constraint(equalTo: page.leadingAnchor, constant: 18),
         ])
     }
 
@@ -4993,10 +5003,13 @@ final class UsageWindow: NSWindowController {
 
     /// The readings the pace chart draws; the self-test swaps in made-up weeks.
     var readings: () -> [QuotaPoint] = { QuotaPace.load() }
-    /// The pace chart shows every week the readings cover instead of the current one; kept across launches.
-    var paceAllWeeks = UserDefaults.standard.bool(forKey: "paceAllWeeks")
-    /// The models the pace chart splits the weekly limit by; none draws the readings alone. Kept across launches.
-    var paceModels: Set<PaceModel> = Set((UserDefaults.standard.stringArray(forKey: "paceModels") ?? []).compactMap { PaceModel(rawValue: $0) })
+    /// The end of the one week the pace chart focuses on; nil shows every week the readings cover.
+    var paceFocus: Double?
+    /// The models the pace chart splits the weekly limit by, all of them until the owner unticks some; none
+    /// draws the readings alone. Kept across launches.
+    var paceModels: Set<PaceModel> = UserDefaults.standard.stringArray(forKey: "paceModels").map {
+        Set($0.compactMap { PaceModel(rawValue: $0) })
+    } ?? Set(PaceModel.allCases)
     /// The hourly per-model spend the split is priced from; the self-test swaps in made-up hours.
     var modelSpend: () -> ModelSpend? = { QuotaPace.loadModelSpend() }
     private var loadingModelSpend = false
@@ -5011,7 +5024,7 @@ final class UsageWindow: NSWindowController {
     /// The spend file is rebuilt in the background when a model is ticked and it is missing or older than the
     /// script's 30-minute gate; the window redraws when the file lands.
     private func refreshModelSpendIfNeeded(_ spend: ModelSpend?) {
-        guard !paceModels.isEmpty, !loadingModelSpend, onQuery != nil else { return }
+        guard !loadingModelSpend, onQuery != nil else { return }
         let age = spend.map { Date().timeIntervalSince1970 * 1000 - $0.readAt } ?? .infinity
         guard age > 30 * 60 * 1000 else { return }
         loadingModelSpend = true
@@ -5024,24 +5037,47 @@ final class UsageWindow: NSWindowController {
         }
     }
 
-    @objc private func togglePaceWeeks() {
-        paceAllWeeks.toggle()
-        UserDefaults.standard.set(paceAllWeeks, forKey: "paceAllWeeks")
+    @objc private func pickPaceWeek(_ sender: NSPopUpButton) {
+        paceFocus = (sender.selectedItem?.representedObject as? NSNumber)?.doubleValue
         redraw()
     }
 
-    /// "Split by model" and one checkbox per family, each in its own colour, to tick any number of them.
-    private func modelBoxes() -> NSView {
+    /// The week picker: every week, or one week to focus on, newest first.
+    private func weekPicker(_ weeks: [QuotaPace.Week], now: Double) -> NSPopUpButton {
+        let popup = NSPopUpButton(frame: .zero, pullsDown: false)
+        popup.controlSize = .small
+        popup.font = NSFont.systemFont(ofSize: 11)
+        popup.target = self
+        popup.action = #selector(pickPaceWeek(_:))
+        let format = DateFormatter()
+        format.locale = Locale(identifier: "en_US_POSIX")
+        format.dateFormat = "MMM d"
+        popup.addItem(withTitle: "All weeks")
+        for week in weeks.reversed() {
+            let title = "\(format.string(from: Date(timeIntervalSince1970: week.start / 1000))) – "
+                + "\(format.string(from: Date(timeIntervalSince1970: week.end / 1000)))" + (week.end > now ? " (this week)" : "")
+            popup.addItem(withTitle: title)
+            popup.lastItem?.representedObject = NSNumber(value: week.end)
+        }
+        if let focus = paceFocus, let item = popup.itemArray.first(where: { ($0.representedObject as? NSNumber)?.doubleValue == focus }) {
+            popup.select(item)
+        }
+        return popup
+    }
+
+    /// "Split by model" and one checkbox per family, each in its own colour, to tick any number of them;
+    /// a share says how much of the weeks shown that model spent.
+    private func modelBoxes(shares: [PaceModel: Double]) -> NSView {
         let stack = NSStackView()
         stack.orientation = .horizontal
-        stack.spacing = 12
+        stack.spacing = 14
         stack.addArrangedSubview(label("Split by model", Palette.dim, size: 11))
         for model in PaceModel.allCases {
             let box = NSButton(checkboxWithTitle: "", target: self, action: #selector(togglePaceModel(_:)))
             box.identifier = NSUserInterfaceItemIdentifier(model.rawValue)
-            box.attributedTitle = NSAttributedString(string: model.title, attributes: [
-                .foregroundColor: model.colour, .font: NSFont.systemFont(ofSize: 11),
-            ])
+            box.attributedTitle = NSAttributedString(
+                string: model.title + (shares[model].map { String(format: " %.0f%%", $0) } ?? ""),
+                attributes: [.foregroundColor: model.colour, .font: NSFont.systemFont(ofSize: 11)])
             box.state = paceModels.contains(model) ? .on : .off
             box.controlSize = .small
             stack.addArrangedSubview(box)
@@ -5049,36 +5085,56 @@ final class UsageWindow: NSWindowController {
         return stack
     }
 
-    /// How fast the weekly limit has been filling, as a chart and a sentence about where it leads: the current
-    /// week, or every week the readings cover.
+    /// How fast the weekly limit has been filling, as a chart and a sentence about where it leads: every
+    /// week the readings cover, or the one the owner focused on.
     private func paceSection(now: Double) {
         let all = readings()
         guard let current = QuotaPace.week(all, now: now), current.points.count > 1 else { return }
-        let weeks = paceAllWeeks ? QuotaPace.weeks(all) : [current]
+        let every = QuotaPace.weeks(all)
+        let focused = paceFocus.flatMap { end in every.first { $0.end == end } }
+        let weeks = focused.map { [$0] } ?? every
+        let allWeeks = focused == nil
         if grid.numberOfRows > 0 { grid.addRow(with: [label(" ", size: 6)]) }
-        spanRow(label(paceAllWeeks ? "PACE, ALL WEEKS (points of the weekly limit per hour, and the percentage)"
-                                   : "PACE THIS WEEK (points of the weekly limit per hour, and the percentage)", Palette.dim, size: 11),
-                button: button(paceAllWeeks ? "Show this week" : "Show all weeks", #selector(togglePaceWeeks)))
-        spanRow(modelBoxes())
+        spanRow(label(allWeeks ? "PACE, ALL WEEKS (points of the weekly limit per hour, and the percentage)"
+                               : "PACE, ONE WEEK (points of the weekly limit per hour, and the percentage)", Palette.dim, size: 11),
+                button: weekPicker(every, now: now))
         let spend = modelSpend()
         refreshModelSpendIfNeeded(spend)
-        let chosen = PaceModel.allCases.filter { paceModels.contains($0) }
+        // Every model is estimated, so the shares and the hover box are over all of them; the boxes ticked
+        // choose which are drawn.
         var splits: [QuotaPace.Split] = []
+        var shares: [PaceModel: Double] = [:]
         var calibration: QuotaPace.Calibration?
-        if !chosen.isEmpty, let spend = spend,
+        if let spend = spend,
             let found = QuotaPace.calibrate(spend.slices, week: current, now: now, fableUsed: shownUsage?.fable_share?.used)
         {
             calibration = found
-            splits = weeks.map { QuotaPace.split($0, slices: spend.slices, models: chosen, calibration: found, now: now) }
+            splits = weeks.map { QuotaPace.split($0, slices: spend.slices, models: PaceModel.allCases, calibration: found, now: now) }
+            var points = Array(repeating: 0.0, count: PaceModel.allCases.count)
+            for split in splits { if let last = split.cumulative.last { for k in points.indices { points[k] += last.values[k] } } }
+            let total = points.reduce(0, +)
+            if total > 0 { for (k, model) in PaceModel.allCases.enumerated() { shares[model] = points[k] / total * 100 } }
         }
-        spanRow(PaceChartView(weeks: weeks, now: now, allWeeks: paceAllWeeks, splits: splits, models: splits.isEmpty ? [] : chosen))
+        spanRow(modelBoxes(shares: shares))
+        let chosen = PaceModel.allCases.filter { paceModels.contains($0) }
+        let chart = PaceChartView(weeks: weeks, now: now, allWeeks: allWeeks, splits: splits, models: chosen)
+        chart.onPickWeek = { [weak self] end in
+            self?.paceFocus = end
+            self?.redraw()
+        }
+        spanRow(chart)
         var parts: [String] = []
-        if paceAllWeeks {
+        if allWeeks {
             let peak = weeks.flatMap { week in QuotaPace.series(week, now: min(now, week.end)) }.max { $0.pace < $1.pace }
             parts.append("\(weeks.count) week\(weeks.count == 1 ? "" : "s") of readings")
             if let peak = peak { parts.append(String(format: "fastest %.1f points an hour, ", peak.pace) + plainMoment(peak.t)) }
             let resets = weeks.reduce(0) { $0 + $1.drops.count }
             parts.append("\(resets) reset\(resets == 1 ? "" : "s") pressed")
+        } else if let week = focused, week.end <= now {
+            let peak = QuotaPace.series(week, now: week.end).max { $0.pace < $1.pace }
+            parts.append("reached \(Int((week.points.map { $0.percent }.max() ?? 0).rounded()))%")
+            if let peak = peak { parts.append(String(format: "fastest %.1f points an hour, ", peak.pace) + plainMoment(peak.t)) }
+            parts.append("\(week.drops.count) reset\(week.drops.count == 1 ? "" : "s") pressed")
         } else {
             parts.append(String(format: "%.1f points an hour over the last 6 h", QuotaPace.pace(current, at: now)))
             if let run = QuotaPace.projection(current, now: now) {
@@ -5092,25 +5148,23 @@ final class UsageWindow: NSWindowController {
             }
         }
         spanRow(label(parts.joined(separator: " · "), Palette.dim, size: 11))
-        if !paceModels.isEmpty {
-            if let found = calibration {
-                spanRow(label(String(format: "model split is an estimate: $%.0f of list-price spend fills the limit, ", found.cap)
-                    + (found.measured ? String(format: "Fable counts ×%.1f (from the account's Fable share)", found.fableWeight)
-                                      : "Fable at its list price (the account's Fable share is not known)"), Palette.dim, size: 10))
-            } else {
-                spanRow(label(spend == nil ? "model split: reading the transcripts…" : "model split: not enough spend this week to estimate", Palette.dim, size: 10))
-            }
+        if let found = calibration {
+            spanRow(label(String(format: "model split is an estimate: $%.0f of list-price spend fills the limit, ", found.cap)
+                + (found.measured ? String(format: "Fable counts ×%.1f (from the account's Fable share)", found.fableWeight)
+                                  : "Fable at its list price (the account's Fable share is not known)"), Palette.dim, size: 10))
+        } else {
+            spanRow(label(spend == nil ? "model split: reading the transcripts…" : "model split: not enough spend this week to estimate", Palette.dim, size: 10))
         }
         let legend: String
-        if !paceModels.isEmpty {
+        if !chosen.isEmpty, calibration != nil {
             legend = "colours: estimated points per model · white line: the real readings · orange: a reset pressed"
-                + (paceAllWeeks ? "" : " · dashed: real pace to come")
-        } else if paceAllWeeks {
+                + (allWeeks || (focused?.end ?? .infinity) <= now ? "" : " · dashed: at the current pace")
+        } else if allWeeks {
             legend = "blue: pace · line below: weekly percentage, a week from the left tick to the next · orange: a reset pressed"
         } else {
             legend = "blue: pace · white: weekly percentage · dashed: at the current pace · orange: a reset pressed"
         }
-        spanRow(label(legend, Palette.dim, size: 10))
+        spanRow(label(legend + " · hover for the numbers" + (allWeeks ? ", click a week to focus on it" : ""), Palette.dim, size: 10))
     }
 
     func update(_ usage: UsageSummary?, weekly: FableQuota? = nil) {
@@ -5182,9 +5236,13 @@ final class UsageWindow: NSWindowController {
         }
         heading("")
         window?.layoutIfNeeded()
-        if let content = window?.contentView, let window = window {
-            window.setContentSize(NSSize(width: max(420, grid.fittingSize.width + 36), height: grid.fittingSize.height + 36))
-            _ = content
+        if let window = window {
+            let size = NSSize(width: max(420, grid.fittingSize.width + 36), height: grid.fittingSize.height + 36)
+            page.setFrameSize(size)
+            // As tall as the content, but never taller than the screen it is on.
+            let room = (window.screen ?? NSScreen.main)?.visibleFrame.height ?? .infinity
+            let shown = NSSize(width: size.width, height: min(size.height, room - 60))
+            if window.contentView?.frame.size != shown { window.setContentSize(shown) }
         }
     }
 
@@ -5214,21 +5272,25 @@ final class UsageWindow: NSWindowController {
         let window = UsageWindow()
         window.readings = { QuotaPace.fixture(now: nowMs, weeksBack: 3) }
         window.modelSpend = { ModelSpend(readAt: nowMs, slices: QuotaPace.fixtureSlices(now: nowMs, weeksBack: 3)) }
-        window.paceModels = Set((ProcessInfo.processInfo.environment["CC_SESSIONS_USAGE_PACE_MODELS"] ?? "")
-            .split(separator: ",").compactMap { PaceModel(rawValue: String($0)) })
-        window.paceAllWeeks = ProcessInfo.processInfo.environment["CC_SESSIONS_USAGE_PACE_ALL"] == "1"
+        if let models = ProcessInfo.processInfo.environment["CC_SESSIONS_USAGE_PACE_MODELS"] {
+            window.paceModels = Set(models.split(separator: ",").compactMap { PaceModel(rawValue: String($0)) })
+        }
+        if ProcessInfo.processInfo.environment["CC_SESSIONS_USAGE_PACE_FOCUS"] == "current" {
+            window.paceFocus = nowMs + 5 * 86400000
+        }
         window.update(usage, weekly: FableQuota(percent: 1, resets_at: nowMs + 5 * 86400000, read_at: nil))
         var problems: [String] = QuotaPace.selfTestProblems()
         if window.grid.numberOfRows < 16 { problems.append("usage window drew \(window.grid.numberOfRows) rows, want 16 or more") }
-        if let content = window.window?.contentView {
-            content.layoutSubtreeIfNeeded()
-            if window.grid.frame.maxX > content.bounds.maxX || window.grid.frame.minY < 0 {
+        if window.window?.contentView != nil {
+            let page = window.page
+            page.layoutSubtreeIfNeeded()
+            if window.grid.frame.maxX > page.bounds.maxX || window.grid.frame.minY < 0 {
                 problems.append("usage window's content does not fit it")
             }
             if let path = ProcessInfo.processInfo.environment["CC_SESSIONS_USAGE_PNG"],
-                let rep = content.bitmapImageRepForCachingDisplay(in: content.bounds)
+                let rep = page.bitmapImageRepForCachingDisplay(in: page.bounds)
             {
-                content.cacheDisplay(in: content.bounds, to: rep)
+                page.cacheDisplay(in: page.bounds, to: rep)
                 try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path))
             }
         }

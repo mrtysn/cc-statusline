@@ -90,6 +90,21 @@ enum QuotaPace {
         return gained / ((t - low) / 3_600_000)
     }
 
+    /// The weekly percentage at `t`: a rise is spread over the time between its two readings and a fall
+    /// happens at its reading, as the chart draws it.
+    static func percent(_ week: Week, at t: Double) -> Double {
+        var before = QuotaPoint(t: week.start, percent: 0, resets: week.end)
+        for point in week.points {
+            if t < point.t {
+                if point.percent < before.percent { return before.percent }
+                let span = point.t - before.t
+                return span > 0 ? before.percent + (point.percent - before.percent) * (t - before.t) / span : point.percent
+            }
+            before = point
+        }
+        return before.percent
+    }
+
     /// The pace every half hour from the week's first hour to now.
     static func series(_ week: Week, now: Double) -> [(t: Double, pace: Double)] {
         var out: [(t: Double, pace: Double)] = []
@@ -154,6 +169,8 @@ enum QuotaPace {
         } else if run.runOut == nil {
             problems.append("a run-out 57 hours away is before the reset but was not reported")
         }
+        if abs(percent(rising, at: start + 2 * hour) - 4) > 0.01 { problems.append("percent halfway between 2 and 6 was \(percent(rising, at: start + 2 * hour)), want 4") }
+        if abs(percent(fell, at: start + 6.5 * hour) - 12) > 0.01 { problems.append("percent just before a fall was \(percent(fell, at: start + 6.5 * hour)), want 12") }
         let idle = Week(start: start, end: end, points: [point(1, 2)], drops: [])
         if projection(idle, now: start + 30 * hour) != nil { problems.append("a flat week got a projection") }
         let readings = fixture(now: start + 2 * 86_400_000)
@@ -326,6 +343,16 @@ extension QuotaPace {
                                                          QuotaPoint(t: start + 60 * hourMs, percent: 10, resets: end)], drops: [start + 60 * hourMs])
         let afterReset = split(fell, slices: slices, models: [.opus], calibration: calibration, now: start + 61 * hourMs)
         if let value = afterReset.cumulative.last?.values[0], value > 40 { problems.append("a reset left \(value) points of Opus, want less than 40") }
+        let chartNow = start + 2 * 86_400_000
+        let chartWeeks = weeks(fixture(now: chartNow, weeksBack: 1))
+        let chartSplits = chartWeeks.map { split($0, slices: fixtureSlices(now: chartNow, weeksBack: 1), models: PaceModel.allCases, calibration: calibration, now: chartNow) }
+        let chart = PaceChartView(weeks: chartWeeks, now: chartNow, allWeeks: true, splits: chartSplits, models: [.opus, .fable])
+        let lines = chart.tooltipLines(at: chartNow - 3 * 86_400_000)
+        if lines.count < 4 { problems.append("the hover readout had \(lines.count) lines, want 4 or more") }
+        if !lines.contains(where: { $0.text.contains("%") }) { problems.append("the hover readout names no percentage") }
+        if !chart.tooltipLines(at: chartNow + 86_400_000).contains(where: { $0.text.contains("no reading") }) {
+            problems.append("a time after now was not marked as having no reading")
+        }
         if PaceModel.of("claude-opus-5-5") != .opus || PaceModel.of("claude-haiku-5-5") != .haiku || PaceModel.of("gpt-4") != nil {
             problems.append("model families are not matched")
         }
@@ -333,30 +360,37 @@ extension QuotaPace {
     }
 }
 
-/// The chart: points an hour above, the weekly percentage below, over the 7 days of the window.
+/// The chart: points an hour above, the weekly percentage below, over the 7 days of the window or over every
+/// week the readings cover. Hovering reads off the numbers at that moment; clicking a week in the all-weeks
+/// view asks to focus on it.
 final class PaceChartView: NSView {
     private let weeks: [QuotaPace.Week]
     private let now: Double
     /// One run of samples per week, so the line breaks where a week ends.
     private let runs: [[(t: Double, pace: Double)]]
-    /// Only the single-week view projects.
+    /// Only a window that has not ended projects.
     private let projection: QuotaPace.Projection?
     private let allWeeks: Bool
-    /// The estimated per-model points, one per week, for the models ticked; empty draws the readings alone.
+    /// The estimated points of every model in `PaceModel.allCases` order, one per week; empty with no spend data.
     private let splits: [QuotaPace.Split]
+    /// The models drawn as stacks.
     private let models: [PaceModel]
     private let t0: Double
     private let t1: Double
+    /// Called with a week's end when it is clicked in the all-weeks view.
+    var onPickWeek: ((Double) -> Void)?
+    /// The moment under the cursor; the self-test sets it through CC_SESSIONS_PACE_HOVER.
+    private var hover: Double?
 
-    static func size(allWeeks: Bool) -> NSSize { NSSize(width: allWeeks ? 560 : 420, height: 176) }
-    private let left: CGFloat = 36
+    static let size = NSSize(width: 900, height: 300)
+    private let left: CGFloat = 40
     private let right: CGFloat = 8
     private let paceTop: CGFloat = 6
-    private let paceHeight: CGFloat = 58
-    private let percentTop: CGFloat = 76
-    private let percentHeight: CGFloat = 76
+    private let paceHeight: CGFloat = 100
+    private let percentTop: CGFloat = 120
+    private let percentHeight: CGFloat = 150
+    private let font = NSFont.monospacedDigitSystemFont(ofSize: 10, weight: .regular)
 
-    /// `weeks` is the current week alone, or every week the readings cover (`allWeeks`).
     init(weeks: [QuotaPace.Week], now: Double, allWeeks: Bool, splits: [QuotaPace.Split] = [], models: [PaceModel] = []) {
         self.weeks = weeks
         self.now = now
@@ -364,39 +398,128 @@ final class PaceChartView: NSView {
         self.splits = splits
         self.models = models
         runs = weeks.map { QuotaPace.series($0, now: min(now, $0.end)) }
-        projection = allWeeks ? nil : weeks.last.flatMap { QuotaPace.projection($0, now: now) }
+        projection = weeks.last.flatMap { $0.end > now ? QuotaPace.projection($0, now: now) : nil }
         t0 = weeks.first?.start ?? 0
         t1 = weeks.last?.end ?? 1
-        let size = Self.size(allWeeks: allWeeks)
-        super.init(frame: NSRect(origin: .zero, size: size))
+        super.init(frame: NSRect(origin: .zero, size: Self.size))
         translatesAutoresizingMaskIntoConstraints = false
-        widthAnchor.constraint(equalToConstant: size.width).isActive = true
-        heightAnchor.constraint(equalToConstant: size.height).isActive = true
+        widthAnchor.constraint(equalToConstant: Self.size.width).isActive = true
+        heightAnchor.constraint(equalToConstant: Self.size.height).isActive = true
+        if let fraction = ProcessInfo.processInfo.environment["CC_SESSIONS_PACE_HOVER"].flatMap(Double.init) {
+            hover = t0 + (t1 - t0) * fraction
+        }
     }
 
     required init?(coder: NSCoder) { fatalError("not used") }
 
     override var isFlipped: Bool { true }
 
+    private var plotRight: CGFloat { bounds.width - right }
+
     private func x(_ t: Double) -> CGFloat {
-        left + CGFloat((t - t0) / (t1 - t0)) * (bounds.width - left - right)
+        left + CGFloat((t - t0) / (t1 - t0)) * (plotRight - left)
     }
 
-    private func text(_ string: String, at point: NSPoint, alignRight: Bool = false, centred: Bool = false) {
-        let attributes: [NSAttributedString.Key: Any] = [
-            .font: NSFont.monospacedDigitSystemFont(ofSize: 9, weight: .regular), .foregroundColor: Palette.dim,
-        ]
+    private func time(atX x: CGFloat) -> Double? {
+        guard x >= left, x <= plotRight else { return nil }
+        return t0 + Double((x - left) / (plotRight - left)) * (t1 - t0)
+    }
+
+    private func week(at t: Double) -> (index: Int, week: QuotaPace.Week)? {
+        weeks.enumerated().first { t >= $0.element.start && t < $0.element.end }.map { ($0.offset, $0.element) }
+    }
+
+    /// Indexes into a split's values for the models drawn.
+    private var drawn: [Int] { models.compactMap { PaceModel.allCases.firstIndex(of: $0) } }
+
+    private func text(_ string: String, at point: NSPoint, alignRight: Bool = false, centred: Bool = false, colour: NSColor = Palette.dim) {
+        let attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: colour]
         let size = (string as NSString).size(withAttributes: attributes)
         let origin = NSPoint(x: alignRight ? point.x - size.width : (centred ? point.x - size.width / 2 : point.x), y: point.y)
         (string as NSString).draw(at: origin, withAttributes: attributes)
     }
 
+    // MARK: Hover
+
+    /// What the hover box says at `t`: the moment, the real percentage and pace, then each drawn model's
+    /// estimated points and its share of all the models' points at that moment.
+    func tooltipLines(at t: Double) -> [(text: String, colour: NSColor)] {
+        guard let found = week(at: t) else { return [] }
+        let format = DateFormatter()
+        format.locale = Locale(identifier: "en_US_POSIX")
+        format.dateFormat = "EEE MMM d, HH:mm"
+        var lines: [(text: String, colour: NSColor)] = [(format.string(from: Date(timeIntervalSince1970: t / 1000)), Palette.text)]
+        guard t <= now else { return lines + [("no reading yet", Palette.dim)] }
+        lines.append((String(format: "weekly limit %.0f%% · %.1f points an hour", QuotaPace.percent(found.week, at: t), QuotaPace.pace(found.week, at: t)), Palette.text))
+        if found.index < splits.count, !splits[found.index].cumulative.isEmpty {
+            let cumulative = splits[found.index].cumulative
+            let bin = min(max(Int((t - found.week.start) / QuotaPace.hourMs), 0), cumulative.count - 1)
+            let values = cumulative[bin].values
+            let total = values.reduce(0, +)
+            for index in drawn {
+                let share = total > 0 ? values[index] / total * 100 : 0
+                lines.append((String(format: "%@ %.1f points · %.0f%%", PaceModel.allCases[index].title, values[index], share), PaceModel.allCases[index].colour))
+            }
+        }
+        if allWeeks { lines.append(("click to focus this week", Palette.dim)) }
+        return lines
+    }
+
+    private func drawHover() {
+        guard let t = hover, week(at: t) != nil else { return }
+        let lines = tooltipLines(at: t)
+        let hx = x(t)
+        let guide = NSBezierPath()
+        guide.move(to: NSPoint(x: hx, y: paceTop))
+        guide.line(to: NSPoint(x: hx, y: percentTop + percentHeight))
+        Palette.text.withAlphaComponent(0.7).setStroke()
+        guide.lineWidth = 0.75
+        guide.stroke()
+        let attributes: [NSAttributedString.Key: Any] = [.font: font]
+        let width = (lines.map { ($0.text as NSString).size(withAttributes: attributes).width }.max() ?? 0) + 14
+        let lineHeight: CGFloat = 14
+        let box = NSRect(x: hx + 10 + width > bounds.width ? hx - 10 - width : hx + 10, y: paceTop + 4,
+                         width: width, height: CGFloat(lines.count) * lineHeight + 8)
+        Palette.panel.setFill()
+        let path = NSBezierPath(roundedRect: box, xRadius: 4, yRadius: 4)
+        path.fill()
+        Palette.frame.setStroke()
+        path.lineWidth = 0.75
+        path.stroke()
+        for (i, line) in lines.enumerated() {
+            text(line.text, at: NSPoint(x: box.minX + 7, y: box.minY + 5 + CGFloat(i) * lineHeight), colour: line.colour)
+        }
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        for area in trackingAreas { removeTrackingArea(area) }
+        addTrackingArea(NSTrackingArea(rect: bounds, options: [.mouseMoved, .mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+                                       owner: self, userInfo: nil))
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        hover = time(atX: convert(event.locationInWindow, from: nil).x)
+        needsDisplay = true
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        hover = nil
+        needsDisplay = true
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        guard allWeeks, let t = time(atX: convert(event.locationInWindow, from: nil).x), let found = week(at: t) else { return }
+        onPickWeek?(found.week.end)
+    }
+
+    // MARK: Drawing
+
     override func draw(_ dirtyRect: NSRect) {
-        let stackedPace = splits.flatMap { $0.pace.map { $0.values.reduce(0, +) } }
+        let stackedPace = splits.flatMap { split in split.pace.map { row in drawn.reduce(0.0) { $0 + row.values[$1] } } }
         let maxPace = max(2, ceil(max(runs.flatMap { $0.map { $0.pace } }.max() ?? 0, stackedPace.max() ?? 0)))
         func paceY(_ v: Double) -> CGFloat { paceTop + paceHeight * (1 - CGFloat(v / maxPace)) }
         func percentY(_ v: Double) -> CGFloat { percentTop + percentHeight * (1 - CGFloat(min(100, max(0, v)) / 100)) }
-        let plotRight = bounds.width - right
 
         // Ticks: a day each in the week view, from the reset's hour of day; a week each in the all-weeks
         // view, labelled with the date it began.
@@ -405,8 +528,8 @@ final class PaceChartView: NSView {
         tickFormat.dateFormat = allWeeks ? "MMM d" : "EEE"
         let step = allWeeks ? QuotaPace.weekMs : 86_400_000
         let ticks = max(1, Int(((t1 - t0) / step).rounded()))
-        // Labels closer than 40 points would overlap: show every nth.
-        let every = max(1, Int(ceil(40 / ((bounds.width - left - right) / CGFloat(ticks)))))
+        // Labels closer than 44 points would overlap: show every nth.
+        let every = max(1, Int(ceil(44 / ((plotRight - left) / CGFloat(ticks)))))
         Palette.frame.withAlphaComponent(0.5).setStroke()
         for index in 0..<ticks {
             let t = t0 + Double(index) * step
@@ -417,7 +540,7 @@ final class PaceChartView: NSView {
             line.stroke()
             guard index % every == 0 else { continue }
             let label = tickFormat.string(from: Date(timeIntervalSince1970: t / 1000 + (allWeeks ? 0 : 12 * 3600)))
-            text(label, at: NSPoint(x: x(t + step / 2), y: percentTop + percentHeight + 5), centred: true)
+            text(label, at: NSPoint(x: x(t + step / 2), y: percentTop + percentHeight + 6), centred: true)
         }
 
         // Frames and scale labels.
@@ -428,21 +551,21 @@ final class PaceChartView: NSView {
             box.stroke()
         }
         text(String(format: "%.0f/h", maxPace), at: NSPoint(x: left - 4, y: paceTop - 1), alignRight: true)
-        text("0", at: NSPoint(x: left - 4, y: paceTop + paceHeight - 9), alignRight: true)
+        text("0", at: NSPoint(x: left - 4, y: paceTop + paceHeight - 10), alignRight: true)
         text("100%", at: NSPoint(x: left - 4, y: percentTop - 1), alignRight: true)
-        text("0", at: NSPoint(x: left - 4, y: percentTop + percentHeight - 9), alignRight: true)
+        text("0", at: NSPoint(x: left - 4, y: percentTop + percentHeight - 10), alignRight: true)
 
-        // The ticked models, stacked: points an hour above, points used so far below.
+        // The drawn models, stacked: points an hour above, points used so far below.
         func stack(_ rows: [(t: Double, values: [Double])], y: (Double) -> CGFloat) {
             guard rows.count > 1 else { return }
-            for (k, model) in models.enumerated() {
+            for (k, index) in drawn.enumerated() {
                 let area = NSBezierPath()
-                let lower = rows.map { $0.values[..<k].reduce(0, +) }
+                let lower = rows.map { row in drawn[..<k].reduce(0.0) { $0 + row.values[$1] } }
                 area.move(to: NSPoint(x: x(rows[0].t), y: y(lower[0])))
-                for (i, row) in rows.enumerated() { area.line(to: NSPoint(x: x(row.t), y: y(lower[i] + row.values[k]))) }
+                for (i, row) in rows.enumerated() { area.line(to: NSPoint(x: x(row.t), y: y(lower[i] + row.values[index]))) }
                 for i in rows.indices.reversed() { area.line(to: NSPoint(x: x(rows[i].t), y: y(lower[i]))) }
                 area.close()
-                model.colour.withAlphaComponent(0.6).setFill()
+                PaceModel.allCases[index].colour.withAlphaComponent(0.6).setFill()
                 area.fill()
             }
         }
@@ -450,7 +573,7 @@ final class PaceChartView: NSView {
             stack(split.pace, y: paceY)
             stack(split.cumulative, y: percentY)
         }
-        let readingsOnly = models.isEmpty
+        let readingsOnly = drawn.isEmpty || splits.isEmpty
 
         // Pace line, one run per week.
         for samples in runs where samples.count > 1 {
@@ -516,11 +639,14 @@ final class PaceChartView: NSView {
             line.setLineDash([2, 2], count: 2, phase: 0)
             line.stroke()
         }
-        let marker = NSBezierPath()
-        marker.move(to: NSPoint(x: nowX, y: paceTop))
-        marker.line(to: NSPoint(x: nowX, y: percentTop + percentHeight))
-        Palette.dim.setStroke()
-        marker.lineWidth = 0.75
-        marker.stroke()
+        if now < t1 {
+            let marker = NSBezierPath()
+            marker.move(to: NSPoint(x: nowX, y: paceTop))
+            marker.line(to: NSPoint(x: nowX, y: percentTop + percentHeight))
+            Palette.dim.setStroke()
+            marker.lineWidth = 0.75
+            marker.stroke()
+        }
+        drawHover()
     }
 }
