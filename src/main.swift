@@ -5957,8 +5957,8 @@ final class LeaderboardWindow: NSWindowController, NSTableViewDataSource, NSTabl
             text += "The dashed line is the weekly cap divided by seven, the cost of a day that spends the quota evenly."
         } else {
             text = "\(count) session\(count == 1 ? "" : "s") in \(window). "
-            text += "Spend is list price per message by its model: cache writes at the one-hour price, cache reads at the model's read price, "
-            text += "output counted twice because transcripts keep only a streaming snapshot of it. It is a ranking, not what the plan charges. "
+            text += "Spend is list price per message by its model: cache writes at the one-hour or five-minute price each request records, cache reads at the model's read price, "
+            text += "output counted twice for messages written before Claude Code 2.1.305, whose transcripts keep only a streaming snapshot of it. It is a ranking, not what the plan charges. "
             text += "Sub-agents = the share of a row's spend that came from the agents it spawned."
         }
         if let calls = view.headless_calls, calls > 0 {
