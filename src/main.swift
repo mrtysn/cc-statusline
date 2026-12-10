@@ -3855,6 +3855,7 @@ enum HeadlessLedgerCheck {
         if first["v"] as? Int != 1 || first["tool"] as? String != "cc-sessions-relay" || first["repo"] as? String != "cc-statusline" {
             problems.append("ledger writer: wrong v, tool or repo")
         }
+        if relayLedgerItem(1) != "1 session" || relayLedgerItem(2) != "2 sessions" { problems.append("ledger writer: relay item wording") }
         if (first["item"] as? String)?.count != 200 { problems.append("ledger writer: item not cut to 200") }
         if first["model"] as? String != "claude-haiku-5-5" { problems.append("ledger writer: model is not the costliest key") }
         if abs(((first["cost_usd"] as? Double) ?? 0) - 0.000912) > 1e-9 || first["ms"] as? Int != 2310 || first["ok"] as? Bool != true
@@ -3873,6 +3874,9 @@ enum HeadlessLedgerCheck {
         return problems
     }
 }
+
+/// The ledger's item for one relay run: the names that run was asked to send to.
+func relayLedgerItem(_ pending: Int) -> String { "\(pending) session\(pending == 1 ? "" : "s")" }
 
 /// Sends one message to several sessions by name, through a headless Haiku
 /// session that calls SendMessage: Claude Code's own channel between sessions,
@@ -3944,7 +3948,7 @@ func relayMessage(_ text: String, to names: [String], as relayName: String = "cc
             if event["type"] as? String == "result" {
                 ended = relayEnding(event)
                 // Each run costs money, delivered or not.
-                recordHeadlessSpend(event, tool: "cc-sessions-relay", item: "\(names.count) session\(names.count == 1 ? "" : "s")", started: started)
+                recordHeadlessSpend(event, tool: "cc-sessions-relay", item: relayLedgerItem(pending.count), started: started)
             }
             guard let blocks = (event["message"] as? [String: Any])?["content"] as? [[String: Any]] else { continue }
             for block in blocks {
@@ -6007,7 +6011,7 @@ final class LeaderboardWindow: NSWindowController, NSTableViewDataSource, NSTabl
         case "rank": text = String(row + 1); colour = Palette.dim; right = true
         case "name": text = r.name
         case "folder": text = r.folder; colour = Palette.dim
-        case "count": text = String(r.count); right = true
+        case "count": text = r.headless ? "—" : String(r.count); right = true
         case "cost": text = moneyText(r.cost); right = true
         case "sub": text = r.headless ? "—" : "\(Int(r.subShare.rounded()))%"; colour = Palette.dim; right = true
         case "requests": text = Self.grouped.string(from: NSNumber(value: r.requests)) ?? String(r.requests); colour = Palette.dim; right = true
@@ -6104,6 +6108,10 @@ final class LeaderboardWindow: NSWindowController, NSTableViewDataSource, NSTabl
                         guard label?.stringValue.hasSuffix("(headless)") == true else { continue }
                         let sub = ((board.table.view(atColumn: subColumn, row: r, makeIfNecessary: true) as? CentredCell)?.content as? NSTextField)?.stringValue
                         if sub != "—" { problems.append("leaderboard \(folders ? "folders" : "sessions") \(key) headless row shows \(sub ?? "nothing") under Sub-agents, want an em dash") }
+                        // Nor does it have sessions: its calls are in the Requests column.
+                        let countColumn = board.table.column(withIdentifier: NSUserInterfaceItemIdentifier("count"))
+                        let count = countColumn < 0 ? nil : ((board.table.view(atColumn: countColumn, row: r, makeIfNecessary: true) as? CentredCell)?.content as? NSTextField)?.stringValue
+                        if countColumn >= 0, count != "—" { problems.append("leaderboard \(folders ? "folders" : "sessions") \(key) headless row shows \(count ?? "nothing") under Sessions, want an em dash") }
                     }
                 }
                 problems += textCellProblems(board.table, name: name)
