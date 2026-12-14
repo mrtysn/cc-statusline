@@ -14,5 +14,6 @@
     }
   },
   "test": [{"name": "self-test", "run": ["{binary}"], "env": {"CC_SESSIONS_SELFTEST": "1"}},
-           {"name": "headless-ledger", "run": ["{repo}/scripts/test-headless-ledger.zsh"]}]
+           {"name": "headless-ledger", "run": ["{repo}/scripts/test-headless-ledger.zsh"]},
+           {"name": "tab-lines", "run": ["{repo}/scripts/test-tab-lines.zsh"]}]
 }

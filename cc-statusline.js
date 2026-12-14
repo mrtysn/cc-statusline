@@ -22,10 +22,11 @@ const {
   utimesSync,
   writeFileSync,
   writeSync,
+  constants,
 } = require('fs');
 const { homedir, tmpdir } = require('os');
 const { dirname, isAbsolute, join } = require('path');
-const { render, summarize, segments, cleanTopic, isFable, TOPIC_TARGET_CHARS } = require('./lib/render.js');
+const { render, tabLines, summarize, segments, cleanTopic, isFable, TOPIC_TARGET_CHARS } = require('./lib/render.js');
 
 // The Fable weekly quota is not in the statusline input; it comes from the
 // account usage endpoint, cached once for every session on the machine.
@@ -1180,6 +1181,28 @@ function writeSpool(args, terminal, lastAt, gitStampNow) {
   }
 }
 
+// Sets `user.<name>` on the iTerm2 tab showing `tty`, for its rich tab lines.
+// The escape goes down the pane's own terminal, which `tmux -CC` hands to iTerm
+// unread, so it needs no API cookie and no process. Sent on every redraw: a tab
+// reattached after an iTerm restart is new and starts with no variables.
+function setTabVariables(tty, vars) {
+  if (!tty || process.env.CC_STATUSLINE_TABS === '0') return;
+  if (!process.env.TMUX_PANE && process.env.TERM_PROGRAM !== 'iTerm.app') return;
+  const out = Object.entries(vars)
+    .map(([name, value]) => `\x1b]1337;SetUserVar=${name}=${Buffer.from(value).toString('base64')}\x07`)
+    .join('');
+  try {
+    const fd = openSync(tty, constants.O_WRONLY | constants.O_NOCTTY | constants.O_NONBLOCK);
+    try {
+      writeSync(fd, out);
+    } finally {
+      closeSync(fd);
+    }
+  } catch (err) {
+    logError(`tab variables: ${err.code || err.message}`);
+  }
+}
+
 // `cc-statusline.js session-end`, from the SessionEnd hook with the event on
 // stdin: how the session ended goes into its spool. A session whose process is
 // gone without one crashed, from when this first ran; ENDS_SINCE says when.
@@ -1192,6 +1215,8 @@ function recordSessionEnd(event) {
     if (!existsSync(ENDS_SINCE)) writeFileSync(ENDS_SINCE, String(Date.now()));
     const entry = JSON.parse(readFileSync(file, 'utf8'));
     entry.ended = { reason: event.reason || null, at: Date.now() };
+    // A tab that outlives the session must not keep its last figures.
+    setTabVariables(entry.tty, { ccWhere: '', ccState: '' });
     const tmp = `${file}.${process.pid}.tmp`;
     writeFileSync(tmp, JSON.stringify(entry));
     renameSync(tmp, file);
@@ -2122,6 +2147,7 @@ function main() {
     icons: process.env.CC_STATUSLINE_ICONS !== '0',
   });
   if (out) process.stdout.write(out);
+  setTabVariables(terminal.tty, tabLines(args));
   // After the line is out, so the terminal never waits on it.
   writeSpool(args, terminal, lastAt, repo.stamp);
 }

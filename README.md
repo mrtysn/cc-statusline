@@ -37,6 +37,10 @@ The script starts without `NODE_USE_ENV_PROXY` (its first line runs node through
 
 Four glyphs need a [Nerd Font](https://www.nerdfonts.com/): the cache `󰆼`, the rebuild `󰑐`, the Fable tag `󰫳` and the weekly tag `󰇧`. Everything else is standard Unicode. Without a Nerd Font, set `CC_STATUSLINE_ICONS=0` to draw them as `cch`, `⟳`, `fbl` and `all` instead.
 
+## iTerm2 rich tabs
+
+Each redraw also sets two variables on the session's iTerm2 tab, for the lines of [rich tab content](https://iterm2.com) (iTerm2 3.7.10): `user.ccWhere` (`notebook · main`) and `user.ccState` (`Opus · ctx 9% · cache 42m · ✻2`, with `cache cold` once it has expired). Add them as custom lines, `\(user.ccWhere?)` and `\(user.ccState?)`, under Settings ▸ Profiles ▸ Window ▸ Rich Tab Content…. The escape (OSC 1337 `SetUserVar`) goes down the session's own terminal, which `tmux -CC` passes to iTerm2, so it needs no API cookie. The SessionEnd hook clears both. `CC_STATUSLINE_TABS=0` turns it off. Working and waiting states are left to iTerm2's own Claude Code hook.
+
 ## CC Sessions
 
 On a work machine (`work` in `~/.config/tools/profile`, the tools repo's profile file) the app asks no third

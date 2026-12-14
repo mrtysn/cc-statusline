@@ -11,6 +11,7 @@ fi
 
 repo=${0:A:h:h}
 script=$repo/cc-statusline.js
+export CC_STATUSLINE_TABS=0  # sample input must not label the tab it runs in
 zmodload zsh/datetime
 now=$EPOCHSECONDS
 id=3f2a9c1e-7b4d-4e8a-9f60-2d1c5b8e7a43

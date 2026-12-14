@@ -4,6 +4,7 @@ set -euo pipefail
 
 repo=${0:A:h:h}
 script=$repo/cc-statusline.js
+export CC_STATUSLINE_TABS=0  # sample input must not label the tab it runs in
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 failures=0
