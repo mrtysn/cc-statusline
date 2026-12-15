@@ -1216,7 +1216,7 @@ function recordSessionEnd(event) {
     const entry = JSON.parse(readFileSync(file, 'utf8'));
     entry.ended = { reason: event.reason || null, at: Date.now() };
     // A tab that outlives the session must not keep its last figures.
-    setTabVariables(entry.tty, { ccWhere: '', ccState: '' });
+    setTabVariables(entry.tty, { ccWhere: '', ccState: '', ccStateHtml: '' });
     const tmp = `${file}.${process.pid}.tmp`;
     writeFileSync(tmp, JSON.stringify(entry));
     renameSync(tmp, file);

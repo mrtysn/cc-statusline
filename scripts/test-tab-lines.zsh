@@ -20,5 +20,11 @@ const cold = tabLines({ input: input({ caching_observed: true, warm: false }), c
 assert.strictEqual(cold.ccWhere, '~');
 assert.strictEqual(cold.ccState, '⣶ Opus · ctx 9% · \u{F01BC} cold');
 assert.strictEqual(tabLines({}).ccState, '');
+assert.strictEqual(tabLines({}).ccStateHtml, '');
+const live = tabLines({ input: { model: { display_name: 'Opus 4.8' }, effort: { level: 'high' }, context_window: { used_percentage: 80 } }, waiting: 1 });
+assert.ok(live.ccStateHtml.includes('<font color="#ff5f56">'), 'context past 75% is red');
+assert.ok(live.ccStateHtml.includes('⣶') && live.ccStateHtml.includes('▅³'.slice(0, 0) + '³'), 'tier step and effort digit');
+assert.ok(!/\x1b/.test(live.ccStateHtml), 'no raw escapes');
+assert.ok(live.ccStateHtml.endsWith('✻1</font>'));
 console.log('tab lines ok');
 JS
