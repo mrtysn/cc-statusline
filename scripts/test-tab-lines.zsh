@@ -23,7 +23,7 @@ assert.strictEqual(tabLines({}).ccState, '');
 assert.strictEqual(tabLines({}).ccStateHtml, '');
 const live = tabLines({ input: { model: { display_name: 'Opus 4.8' }, effort: { level: 'high' }, context_window: { used_percentage: 80 } }, waiting: 1 });
 assert.ok(live.ccStateHtml.includes('<font color="#ff5f56">𝟾𝟶%</font>'), 'context past 75% is red, in monospace digits');
-assert.ok(live.ccStateHtml.startsWith('Opus\u2006\u2008\u2008\u200a <font color="#ff5f56">▅</font> <font color="#ff5f56">𝟾𝟶%'), 'order: model word, effort, context');
+assert.ok(live.ccStateHtml.startsWith('<font color="#ff5f56">▅</font> Opus\u2006\u2008\u2008\u200a <font color="#ff5f56">𝟾𝟶%'), 'order: effort, model word, context');
 assert.ok(!/\x1b/.test(live.ccStateHtml), 'no raw escapes');
 assert.ok(live.ccStateHtml.endsWith('✻1</font>'));
 console.log('tab lines ok');
