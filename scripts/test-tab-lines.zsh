@@ -13,12 +13,12 @@ const input = (cache) => ({
   prompt_cache: cache,
 });
 const warm = { caching_observed: true, warm: true, expires_at: (now + 41.5 * 60000) / 1000 };
-const full = tabLines({ input: input(warm), cwd: '/h/dev/notebook', home: '/h', git: { branch: 'main' }, waiting: 2, now });
-assert.strictEqual(full.ccWhere, 'notebook · main');
-assert.strictEqual(full.ccState, 'Opus · ctx 9% · cache 42m · ✻2');
+const full = tabLines({ input: input(warm), cwd: '/h/dev/notebook', home: '/h', git: { branch: 'main', ahead: 2, behind: 1 }, waiting: 2, now });
+assert.strictEqual(full.ccWhere, 'notebook · ⇡2 ⇣1 main');
+assert.strictEqual(full.ccState, '⣶ Opus · ctx 9% · \u{F01BC} 42ᵐ · ✻2');
 const cold = tabLines({ input: input({ caching_observed: true, warm: false }), cwd: '/h', home: '/h', now });
 assert.strictEqual(cold.ccWhere, '~');
-assert.strictEqual(cold.ccState, 'Opus · ctx 9% · cache cold');
+assert.strictEqual(cold.ccState, '⣶ Opus · ctx 9% · \u{F01BC} cold');
 assert.strictEqual(tabLines({}).ccState, '');
 console.log('tab lines ok');
 JS
