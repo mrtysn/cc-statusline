@@ -41,6 +41,8 @@ Four glyphs need a [Nerd Font](https://www.nerdfonts.com/): the cache `󰆼`, th
 
 Each redraw also sets three variables on the session's iTerm2 tab, for the lines of [rich tab content](https://iterm2.com) (iTerm2 3.7.10): `user.ccWhere` (`notebook · main`) `user.ccState` (plain text, `⣶ Opus · ctx 9% · 󰆼 42ᵐ · ✻2`) and `user.ccStateHtml` (effort block, padded model word, context percentage and cache, in that order, as `<font color>` HTML with the status line's threshold colours). Add them as custom lines, `\(user.ccWhere?)` and, in an HTML line, `\(user.ccStateHtml?)`, under Settings ▸ Profiles ▸ Window ▸ Rich Tab Content…. The escape (OSC 1337 `SetUserVar`) goes down the session's own terminal, which `tmux -CC` passes to iTerm2, so it needs no API cookie. The SessionEnd hook clears all three. `CC_STATUSLINE_TABS=0` turns it off. Working and waiting states are left to iTerm2's own Claude Code hook.
 
+The state line is padded to fixed-width columns with Unicode spaces measured in the system font, so the effort block, model word, percentage and cache start at the same x on every tab. The cache column is padded to a fixed width, and the status word after it is padded per state to end at the width of `background`. That per-state pad lives in the profile's state line, as a chain of `status == "working" ? "<spaces>" : …` before `<font color="\(statusColor)">\(iterm2.escape_html(string: status?))</font>`; iTerm2 has no right-align option. The `? :` operator in that line has not been confirmed to render: if the line shows empty, drop the pad expression and keep `\(user.ccStateHtml?) <font …>`.
+
 ## CC Sessions
 
 On a work machine (`work` in `~/.config/tools/profile`, the tools repo's profile file) the app asks no third
