@@ -25,6 +25,10 @@ const live = tabLines({ input: { model: { display_name: 'Opus 4.8' }, effort: { 
 assert.ok(live.ccStateHtml.includes('<font color="#ff5f56">𝟾𝟶%</font>'), 'context past 75% is red, in monospace digits');
 assert.ok(live.ccStateHtml.startsWith('<font color="#ff5f56">▅</font> Opus\u2006\u2008\u2008\u200a <font color="#ff5f56">𝟾𝟶%'), 'order: effort, model word, context');
 assert.ok(!/\x1b/.test(live.ccStateHtml), 'no raw escapes');
-assert.ok(live.ccStateHtml.endsWith('✻1</font>'));
+assert.ok(/✻1<\/font>[\u2000-\u200a]*$/.test(live.ccStateHtml), 'agent count ends the text, then only padding');
+const widthOf = (s) => s.replace(/<[^>]*>/g, '');
+const a = tabLines({ input: { model: { display_name: 'Opus' }, prompt_cache: { caching_observed: true, warm: true, expires_at: Date.now() / 1000 + 3000 } } });
+const b = tabLines({ input: { model: { display_name: 'Opus' }, prompt_cache: { caching_observed: true, warm: false } } });
+assert.ok(/[\u2000-\u200a]{3}$/.test(widthOf(a.ccStateHtml)) && /[\u2000-\u200a]{3}$/.test(widthOf(b.ccStateHtml)), 'cache column is padded to a fixed width');
 console.log('tab lines ok');
 JS
