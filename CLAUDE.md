@@ -30,6 +30,8 @@ app that lists every live session (`src/main.swift`). `README.md` describes both
   (add `CC_SESSIONS_WINDOW_BYPASS_ALL=1` for the Guards menu's state, `CC_SESSIONS_WINDOW_NOTE=<text>` for a message in
   the bar under the table, or `CC_SESSIONS_WINDOW_SEARCH=<query>` for the list under a search): it draws the fixture window
   off screen to a PNG, with no window shown. Menus are not drawn.
+  `project-lifecycle snapshot` (`CC_SESSIONS_SNAPSHOT=<base>`) draws the same fixture window in the dark look the app is
+  fixed to, at two sizes, through MacAppStyle's `Snapshot.run(looks: [.dark])`.
 - The Agent Durations window (`src/Durations.swift`) draws agents-shared's `view.json` and edits the job's adapter file only
   through the script's `adapter` verbs: no forecast and no rule of that file belongs in Swift. `CC_SESSIONS_SELFTEST=1
   CC_SESSIONS_DURATIONS_PNG=<path>` draws it over a made-up reading (`CC_SESSIONS_DURATIONS_WIDTH=<points>` at that width, `CC_SESSIONS_DURATIONS_FORM=1` with the repo settings open). A stale agents-shared clone fails its checks: pull it.
