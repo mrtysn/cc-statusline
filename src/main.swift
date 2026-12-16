@@ -34,8 +34,10 @@ func fileIdentity(_ path: String) -> FileIdentity? { FileIdentity(path: path) }
 let launchedExecutable: FileIdentity? = Bundle.main.executablePath.flatMap(fileIdentity)
 
 /// A self-test run (CC_SESSIONS_SELFTEST=1) builds the window over fixture sessions and keeps
-/// every file it writes in `selfTestRoot`, never in the real cache, support or log folders.
-let selfTest = ProcessInfo.processInfo.environment["CC_SESSIONS_SELFTEST"] == "1"
+/// every file it writes in `selfTestRoot`, never in the real cache, support or log folders. A snapshot run
+/// (CC_SESSIONS_SNAPSHOT=<path prefix>, set by `project-lifecycle snapshot`) is one too: it draws that fixture window.
+let snapshotBase = MacAppStyle.Snapshot.requestedBase(variable: "CC_SESSIONS_SNAPSHOT")
+let selfTest = ProcessInfo.processInfo.environment["CC_SESSIONS_SELFTEST"] == "1" || snapshotBase != nil
 let selfTestRoot = fm.temporaryDirectory.appendingPathComponent("cc-sessions-selftest-\(getpid())")
 
 /// An XDG base dir from the environment, else the conventional location under $HOME.
@@ -11806,10 +11808,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Builds the window over fixture sessions, reports what is wrong with it and exits.
     /// It reads no Claude data, starts no watcher or sender, and writes only under `selfTestRoot`.
     private func runSelfTest() {
-        let now = Date().timeIntervalSince1970
+        // Session times are milliseconds, as the statusline writes them; `ago` is in seconds.
+        let now = Date().timeIntervalSince1970 * 1000
         func session(_ id: String, dir: String, topic: String, ended: Bool, peer: String? = nil, name: String? = nil, tty: String? = nil, ago: Double = 0, estimate: Int? = nil) -> String {
             """
-            {"updated_at": \(now - ago), "active_at": \(now - ago), "rows": ["fixture", "fixture"],
+            {"updated_at": \(now - ago * 1000), "active_at": \(now - ago * 1000), "rows": ["fixture", "fixture"],
              \(tty.map { "\"tty\": \"\($0)\"," } ?? "")
              \(peer.map { "\"peer_name\": \"\($0)\"," } ?? "")
              \(ended ? "\"ended\": {\"reason\": \"exited\", \"at\": \(now)}," : "")
@@ -11855,6 +11858,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             problems = controller.selfTestProblems(fixture: fixture)
         } catch {
             problems = ["fixture did not decode: \(error)"]
+        }
+        // A snapshot run draws the fixture window offscreen at two sizes, in the dark look the app is fixed to, and exits.
+        if let base = snapshotBase {
+            guard let window = controller?.window else { print("snapshot: \(problems.first ?? "no window")"); exit(1) }
+            Task { @MainActor in exit(await MacAppStyle.Snapshot.run(window: window, base: base, looks: [.dark])) }
+            return
         }
         problems += UsageWindow.selfTestProblems()
         problems += SpawnBudget.selfTestProblems()
