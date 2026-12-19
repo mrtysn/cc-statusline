@@ -1569,6 +1569,8 @@ function peerNames() {
           name: entry.name || null,
           status: entry.status || null,
           waiting_for: entry.waitingFor || null,
+          kind: entry.kind || null,
+          job_id: entry.jobId || null,
         });
       }
     } catch {}
@@ -1649,6 +1651,8 @@ function liveSnapshot(columns) {
     e.peer_name = peer?.name ?? null;
     e.peer_status = peer?.status ?? null;
     e.peer_waiting_for = peer?.status === 'waiting' ? peer.waiting_for : null;
+    // A background session (`claude --bg`) has no terminal of its own: `claude attach <id>` opens it.
+    e.peer_attach_id = peer?.kind === 'bg' ? peer.job_id || e.summary.session_id : null;
   }
 
   // Live sessions read what their transcripts gained; finished ones keep the

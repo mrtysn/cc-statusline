@@ -218,6 +218,8 @@ struct Session: Decodable {
     let peer_status: String?
     /// While waiting, what for: `input needed`, `dialog open`, …
     let peer_waiting_for: String?
+    /// For a background session (`claude --bg`), the id `claude attach` takes: it has no terminal tab to focus.
+    let peer_attach_id: String?
     /// How a finished session ended: Claude Code's SessionEnd reason, or
     /// `crashed` when its process went without one.
     let ended: Ended?
@@ -9448,6 +9450,12 @@ final class SessionsWindow: NSWindowController, NSTableViewDataSource, NSTableVi
     /// A live session's terminal, or a finished one opened again in a new tab.
     private func go(to entry: (session: Session, past: Bool)) {
         if !entry.past {
+            if let attach = entry.session.peer_attach_id {
+                // A background session's tty belongs to Claude's pty host, not to an iTerm tab.
+                if runInNewTab("claude attach \(shellQuote(attach))") { note("Attaching \(attach)") }
+                else { note("Could not reach iTerm: allow CC Sessions under Privacy & Security > Automation", seconds: 12) }
+                return
+            }
             if let tty = entry.session.tty { focusTerminal(tty: tty) }
             return
         }
