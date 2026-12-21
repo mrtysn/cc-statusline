@@ -8667,6 +8667,12 @@ final class SessionsWindow: NSWindowController, NSTableViewDataSource, NSTableVi
 
         problems += selectModeProblems(fixture: fixture)
         problems += messageBarProblems()
+        let attachJSON = "{\"updated_at\": 0, \"rows\": [], \"peer_attach_id\": \"0a1b2c3d\", \"summary\": {\"session_id\": \"fixture-bg\"}, \"segments\": {}}"
+        if let background = try? JSONDecoder().decode(Session.self, from: Data(attachJSON.utf8)), let other = fixture.live.first {
+            problems += backgroundMenuProblems(background: background, other: other)
+        } else {
+            problems.append("the background session fixture did not decode")
+        }
 
         // The list's controls end at the right edge, level with the pack name under them.
         window.contentView?.layoutSubtreeIfNeeded()
@@ -9573,7 +9579,67 @@ final class SessionsWindow: NSWindowController, NSTableViewDataSource, NSTableVi
             }
             item.toolTip = restartBlocker(session) ?? "Exits Claude Code here and resumes it where it ran: the same iTerm tab or tmux pane, else a new tab"
             menu.addItem(item)
+            if let id = session.peer_attach_id {
+                let end = ActionItem("End Background Session") { [weak self] in self?.endBackgroundSession(session) }
+                end.toolTip = "Runs claude stop \(id): the process ends and the conversation is kept. Closing its terminal only detaches."
+                menu.addItem(end)
+            }
         }
+    }
+
+    /// Ends a background session, asking first when a turn or an agent would be cut off.
+    private func endBackgroundSession(_ session: Session) {
+        guard let id = session.peer_attach_id else { return }
+        let busy = stateWords(session, past: false).0 != "your turn" || (session.transcript?.agents?.running ?? 0) > 0
+        guard busy else { return stopBackgroundSession(id) }
+        guard let window = window else { return }
+        let alert = NSAlert()
+        alert.messageText = "End background session \(session.peer_name ?? id)?"
+        alert.informativeText = "It is working, waiting on you or has agents running; that is cut off. The conversation is kept."
+        alert.addButton(withTitle: "End Session")
+        alert.addButton(withTitle: "Cancel")
+        alert.beginSheetModal(for: window) { [weak self] response in
+            if response == .alertFirstButtonReturn { self?.stopBackgroundSession(id) }
+        }
+    }
+
+    private func stopBackgroundSession(_ id: String) {
+        note("Ending \(id)")
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            busyJobs.begin("session stop"); defer { busyJobs.end("session stop") }
+            let task = scriptProcess(URL(fileURLWithPath: "/usr/bin/env"), ["claude", "stop", id])
+            let pipe = Pipe()
+            task.standardOutput = pipe
+            task.standardError = pipe
+            var said = ""
+            var ok = false
+            do {
+                try task.run()
+                said = String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                task.waitUntilExit()
+                ok = task.terminationStatus == 0
+            } catch {
+                said = error.localizedDescription
+            }
+            log("claude stop \(id): \(ok ? "ok" : "failed") \(said)")
+            DispatchQueue.main.async {
+                if ok { self?.note("Ended \(id)") } else { self?.note("Not ended: \(said)", seconds: 12) }
+            }
+        }
+    }
+
+    /// A background row's menu offers to end it, any other row's does not.
+    private func backgroundMenuProblems(background: Session, other: Session) -> [String] {
+        func offers(_ session: Session) -> Bool {
+            let menu = NSMenu()
+            fillSessionMenu(menu, (session, false), flash: nil)
+            return menu.items.contains { $0.title == "End Background Session" }
+        }
+        var problems: [String] = []
+        if !offers(background) { problems.append("a background session's menu has no End Background Session") }
+        if offers(other) { problems.append("a terminal session's menu offers End Background Session") }
+        return problems
     }
 
     /// The preset dots, then the named tags, each an on/off toggle for this
@@ -10807,6 +10873,8 @@ final class SessionsWindow: NSWindowController, NSTableViewDataSource, NSTableVi
                 parts.append(tag.name)
                 at += (tag.name as NSString).length + 3
             }
+            // A background session runs on when its terminal closes.
+            if !past, session.peer_attach_id != nil { parts.append("bg") }
             if !name.isEmpty { parts.append(name) }
             bottom = parts.joined(separator: " · ")
         case "git":
@@ -11842,6 +11910,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if ProcessInfo.processInfo.environment["CC_SESSIONS_WINDOW_DETACHED"] == "1" { detachedPaneTtys = ["/dev/fixture-detached"] }
         // CC_SESSIONS_WINDOW_AGENT=1 draws the second fixture as launched by another agent.
         if ProcessInfo.processInfo.environment["CC_SESSIONS_WINDOW_AGENT"] == "1" { paneLaunchers = ["/dev/fixture-detached": "orchestrator-1f"] }
+        // CC_SESSIONS_WINDOW_BG=1 draws the second fixture as a background session.
         // CC_SESSIONS_BENCH=<n> times the list with n finished sessions and a tenth as many live ones.
         if let n = ProcessInfo.processInfo.environment["CC_SESSIONS_BENCH"].flatMap(Int.init) {
             let many = """
@@ -11859,8 +11928,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let spendFixture = ProcessInfo.processInfo.environment["CC_SESSIONS_WINDOW_SPEND"] == "1"
             ? json.replacingOccurrences(of: "\"history\":", with: "\"usage\": {\"read_at\": \(Int(Date().timeIntervalSince1970 * 1000)), \"spend\": {\"used\": 4200, \"limit\": 10000, \"enabled\": true}},\n             \"history\":")
             : json
+        let shown = ProcessInfo.processInfo.environment["CC_SESSIONS_WINDOW_BG"] == "1"
+            ? spendFixture.replacingOccurrences(of: "\"tty\": \"/dev/fixture-detached\",", with: "\"tty\": \"/dev/fixture-detached\", \"peer_attach_id\": \"0a1b2c3d\",")
+            : spendFixture
         do {
-            let fixture = try JSONDecoder().decode(Snapshot.self, from: Data(spendFixture.utf8))
+            let fixture = try JSONDecoder().decode(Snapshot.self, from: Data(shown.utf8))
             let controller = SessionsWindow(fixture: fixture)
             self.controller = controller
             problems = controller.selfTestProblems(fixture: fixture)
