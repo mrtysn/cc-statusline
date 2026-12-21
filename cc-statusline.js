@@ -1185,9 +1185,11 @@ function writeSpool(args, terminal, lastAt, gitStampNow) {
 // The escape goes down the pane's own terminal, which `tmux -CC` hands to iTerm
 // unread, so it needs no API cookie and no process. Sent on every redraw: a tab
 // reattached after an iTerm restart is new and starts with no variables.
-function setTabVariables(tty, vars) {
+// `tmux`: the terminal is known to be a tmux pane, whatever this process's own
+// environment says.
+function setTabVariables(tty, vars, tmux = Boolean(process.env.TMUX_PANE)) {
   if (!tty || process.env.CC_STATUSLINE_TABS === '0') return;
-  if (!process.env.TMUX_PANE && process.env.TERM_PROGRAM !== 'iTerm.app') return;
+  if (!tmux && process.env.TERM_PROGRAM !== 'iTerm.app') return;
   const out = Object.entries(vars)
     .map(([name, value]) => `\x1b]1337;SetUserVar=${name}=${Buffer.from(value).toString('base64')}\x07`)
     .join('');
@@ -1547,6 +1549,36 @@ function peerName(pid, sessionId) {
   } catch {
     return null;
   }
+}
+
+// The terminal whose tab shows a background session. Claude Code can move a
+// session into a background process with a hidden terminal of its own while the
+// tab stays with the process it began in, whose file then names the session in
+// `parkedJobId`. Null for any other session, after one read of its own file.
+function parkedTab(pid) {
+  if (!pid) return null;
+  try {
+    const dir = join(process.env.CLAUDE_CONFIG_DIR || join(homedir(), '.claude'), 'sessions');
+    const read = (name) => JSON.parse(readFileSync(join(dir, name), 'utf8'));
+    const own = read(`${pid}.json`);
+    if (own.kind !== 'bg' || !own.jobId) return null;
+    for (const name of readdirSync(dir).filter((n) => n.endsWith('.json'))) {
+      let entry;
+      try {
+        entry = read(name);
+      } catch {
+        continue;
+      }
+      if (entry.parkedJobId !== own.jobId || !entry.pid || !processAlive(entry.pid)) continue;
+      const tty = execFileSync('ps', ['-o', 'tty=', '-p', String(entry.pid)], {
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'ignore'],
+        timeout: 2000,
+      }).trim();
+      if (tty && !tty.startsWith('?')) return { tty: tty.startsWith('/dev/') ? tty : `/dev/${tty}`, tmux: Boolean(entry.tmux) };
+    }
+  } catch {}
+  return null;
 }
 
 // What Claude Code says about each running session, by session id: its name,
@@ -2151,7 +2183,9 @@ function main() {
     icons: process.env.CC_STATUSLINE_ICONS !== '0',
   });
   if (out) process.stdout.write(out);
-  setTabVariables(terminal.tty, tabLines(args));
+  const tab = parkedTab(terminal.pid);
+  if (tab) setTabVariables(tab.tty, tabLines(args), tab.tmux);
+  else setTabVariables(terminal.tty, tabLines(args));
   // After the line is out, so the terminal never waits on it.
   writeSpool(args, terminal, lastAt, repo.stamp);
 }

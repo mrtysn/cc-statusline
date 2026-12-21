@@ -33,3 +33,57 @@ const b = tabLines({ input: { model: { display_name: 'Opus' }, prompt_cache: { c
 assert.ok(/[\u2000-\u200a]{3}$/.test(widthOf(a.ccStateHtml)) && /[\u2000-\u200a]{3}$/.test(widthOf(b.ccStateHtml)), 'cache column is padded to a fixed width');
 console.log('tab lines ok');
 JS
+
+# A redraw of a background session writes to the tab that shows it, not to its own hidden terminal. Two real
+# terminals (`script`) stand in for them, and a made-up config folder and home for Claude Code's.
+python3 - "$repo" <<'PY'
+import json, os, pty, select, signal, subprocess, sys, tempfile, time
+repo = sys.argv[1]
+with tempfile.TemporaryDirectory() as home:
+    sessions = f"{home}/.claude/sessions"
+    os.makedirs(sessions)
+    os.makedirs(f"{home}/work")
+    payload = json.dumps({"session_id": "s-bg", "cwd": f"{home}/work", "model": {"display_name": "Opus"}})
+    open(f"{home}/in.json", "w").write(payload)
+    tab_pid, tab = pty.fork()
+    if tab_pid == 0:
+        os.execvp("sleep", ["sleep", "60"])
+
+    def redraw(own):
+        # The hidden terminal: a process that owns it, as Claude Code does, and draws once.
+        env = {**os.environ, "HOME": home, "CLAUDE_CONFIG_DIR": f"{home}/.claude", "TMUX_PANE": "%1"}
+        env.pop("CC_STATUSLINE_TABS", None)
+        pid, hidden = pty.fork()
+        if pid == 0:
+            # The status line runs in a session of its own, with no terminal, as Claude Code starts it.
+            os.chdir(f"{home}/work")
+            json.dump(own, open(f"{sessions}/{os.getpid()}.json", "w"))
+            subprocess.run(["node", f"{repo}/cc-statusline.js"], stdin=open(f"{home}/in.json"), env=env, start_new_session=True,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            os._exit(0)
+        seen = {tab: b"", hidden: b""}
+        end = time.time() + 20
+        done = False
+        while time.time() < end:
+            for fd in select.select(list(seen), [], [], 0.2)[0]:
+                try:
+                    seen[fd] += os.read(fd, 65536)
+                except OSError:
+                    pass
+            if done:
+                break
+            done = os.waitpid(pid, os.WNOHANG)[0] == pid
+        os.close(hidden)
+        return b"SetUserVar=ccWhere" in seen[tab], b"SetUserVar=ccWhere" in seen[hidden]
+
+    try:
+        json.dump({"pid": tab_pid, "sessionId": "s-old", "parkedJobId": "job", "tmux": "x:@1.%1"}, open(f"{sessions}/{tab_pid}.json", "w"))
+        got = redraw({"sessionId": "s-bg", "kind": "bg", "jobId": "job", "name": "work-1"})
+        assert got == (True, False), f"a background session draws on its tab only: {got}"
+        got = redraw({"sessionId": "s-bg", "kind": "interactive", "name": "work-1"})
+        assert got == (False, True), f"any other session draws on its own terminal: {got}"
+    finally:
+        os.kill(tab_pid, signal.SIGKILL)
+        os.waitpid(tab_pid, 0)
+print("background tab ok")
+PY
