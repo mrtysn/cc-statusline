@@ -13,8 +13,9 @@ const input = (cache) => ({
   prompt_cache: cache,
 });
 const warm = { caching_observed: true, warm: true, expires_at: (now + 41.5 * 60000) / 1000 };
-const full = tabLines({ input: input(warm), cwd: '/h/dev/notebook', home: '/h', git: { branch: 'main', ahead: 2, behind: 1 }, waiting: 2, now });
-assert.strictEqual(full.ccWhere, 'notebook · ⇡2 ⇣1 main');
+const full = tabLines({ input: input(warm), cwd: '/h/dev/notebook', home: '/h', git: { branch: 'main', ahead: 2, behind: 1 }, peer: 'notebook-76e', waiting: 2, now });
+assert.strictEqual(full.ccWhere, 'notebook · notebook-76e', 'folder and session name, no branch');
+assert.strictEqual(tabLines({ cwd: '/h/dev/web', home: '/h', peer: 'Sorting the sidebar' }).ccWhere, 'web', 'a title is not repeated as a name');
 assert.strictEqual(full.ccState, '⣶ Opus · ctx 9% · \u{F01BC} 42ᵐ · ✻2');
 const cold = tabLines({ input: input({ caching_observed: true, warm: false }), cwd: '/h', home: '/h', now });
 assert.strictEqual(cold.ccWhere, '~');
