@@ -390,14 +390,42 @@ document.addEventListener("DOMContentLoaded", function () {
   if (!local || window.wsViewWidth) return;
   window.wsViewWidth = true;
 
+  var FRAME = "ws-view-width"; // the phone frame's window name, and the type of the message it sends back
+
+  // The "Mobile view" switch in the Settings box; null on a page without that box.
+  function addSwitch(on, change) {
+    var box = document.querySelector(".ws-settings");
+    if (!box) return null;
+    var label = document.createElement("label");
+    var input = document.createElement("input");
+    input.type = "checkbox";
+    input.setAttribute("role", "switch");
+    input.checked = on;
+    input.addEventListener("change", function () {
+      change(input.checked);
+      input.blur();
+    });
+    label.appendChild(document.createTextNode("Mobile view "));
+    label.appendChild(input);
+    box.appendChild(label);
+    return input;
+  }
+
+  function ready(run) {
+    if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", run);
+    else run();
+  }
+
   if (window.self !== window.top) {
-    var outer;
-    try {
-      outer = window.parent;
-      if (!outer.wsViewWidth) return;
-    } catch (e) {
-      return;
-    }
+    if (window.name !== FRAME) return;
+    var outer = window.parent;
+    // Inside the frame the switch is on, and turning it off asks the window around to drop the frame.
+    // A message, since a page opened from disk may not be let to reach its parent.
+    ready(function () {
+      addSwitch(true, function (on) {
+        if (!on) outer.postMessage({ type: FRAME, narrow: false }, "*");
+      });
+    });
     // The window takes the frame's address with replaceState, so its history gains no entries of its
     // own, and hears a popstate, so a single-page app behind the frame routes to it as well.
     var mirror = function () {
@@ -432,7 +460,7 @@ document.addEventListener("DOMContentLoaded", function () {
   var KEY = "ws-view-width";
   var NARROW = 390;
   var frame = null;
-  var choice = null; // the "View" menu in the Settings box, on a page that has one
+  var toggle = null;
 
   var button = document.createElement("button");
   button.type = "button";
@@ -452,6 +480,7 @@ document.addEventListener("DOMContentLoaded", function () {
         "position:fixed;inset:0;z-index:2147483646;display:flex;justify-content:center;" +
         "background:var(--cbg,#fff)";
       var view = document.createElement("iframe");
+      view.name = FRAME;
       view.title = "This page at " + NARROW + " px";
       view.src = location.href;
       view.style.cssText =
@@ -464,9 +493,10 @@ document.addEventListener("DOMContentLoaded", function () {
       frame = null;
       document.documentElement.style.overflow = "";
     }
-    // With a Settings box the corner button shows only over the phone frame, which hides that box.
-    if (choice) {
-      choice.value = narrow ? "mobile" : "desktop";
+    // With a Settings box the corner button shows only over the phone frame, which covers that box;
+    // the frame's own box holds the switch too.
+    if (toggle) {
+      toggle.checked = narrow;
       button.hidden = !narrow;
     }
     // The label says what a click will do, and the tooltip says it in full.
@@ -488,24 +518,11 @@ document.addEventListener("DOMContentLoaded", function () {
   function start() {
     var classes = document.body.classList;
     if (classes.contains("ws-deck") || classes.contains("ws-app")) return;
-    var box = document.querySelector(".ws-settings");
-    if (box) {
-      var label = document.createElement("label");
-      label.textContent = "View ";
-      choice = document.createElement("select");
-      [["desktop", "Desktop"], ["mobile", "Mobile"]].forEach(function (pair) {
-        var option = document.createElement("option");
-        option.value = pair[0];
-        option.textContent = pair[1];
-        choice.appendChild(option);
-      });
-      choice.addEventListener("change", function () {
-        pick(choice.value === "mobile");
-        choice.blur();
-      });
-      label.appendChild(choice);
-      box.appendChild(label);
-    }
+    toggle = addSwitch(false, pick);
+    window.addEventListener("message", function (event) {
+      var view = frame && frame.firstChild;
+      if (view && event.source === view.contentWindow && event.data && event.data.type === FRAME) pick(false);
+    });
     document.body.appendChild(button);
     var saved = null;
     try {
