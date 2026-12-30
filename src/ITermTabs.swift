@@ -1429,8 +1429,8 @@ func itermTabsProblems() -> [String] {
     if settingsUseStatusCookie("{\"hooks\": {}}") || !settingsUseStatusCookie("f=\\\"$HOME/.config/cc-status-auth/cookie.env\\\"") {
         problems.append("the status hook's need of a cookie was misread")
     }
-    if statusCookieRequestPending(started: nil) || !statusCookieRequestPending(started: Date().addingTimeInterval(-60))
-        || statusCookieRequestPending(started: Date().addingTimeInterval(-3600)) { problems.append("an open cookie request was misread") }
+    if statusCookieRequestPending(nil) || statusCookieRequestPending("") || !statusCookieRequestPending("42\n", alive: { $0 == 42 })
+        || statusCookieRequestPending("42\n", alive: { _ in false }) { problems.append("an open cookie request was misread") }
     let request = statusCookieRequestCommand(it2: "/A/it2", file: "/h/c.env")
     if !request.contains("umask 077") || !request.contains("[ -s \"/h/c.env.new\" ] && mv \"/h/c.env.new\" \"/h/c.env\"") {
         problems.append("the cookie request could leave an empty or readable cookie file: \(request)")
@@ -1527,19 +1527,25 @@ func statusCookieEnvironment(_ text: String) -> [String: String]? {
 
 /// The command of the window that asks iTerm for a new cookie: the owner picks a duration in iTerm's
 /// banner, and the cookie replaces the file only when one came back. The window closes with it.
+/// `it2` asks by Apple event, which macOS ends unanswered after 120 seconds, so the window asks only on the
+/// owner's Return and offers it again when no cookie came back: it never closes on its own without one.
 func statusCookieRequestCommand(it2: String, file: String) -> String {
-    let new = file + ".new"
-    return "/bin/zsh -c 'umask 077; print \"Pick Forever in the banner above: the Claude status messages need it after each iTerm launch.\"; "
-        + "\"\(it2)\" auth cookie > \"\(new)\" && [ -s \"\(new)\" ] && mv \"\(new)\" \"\(file)\"; rm -f \"\(new)\"'"
+    let new = file + ".new", asking = file + ".asking"
+    return "/bin/zsh -c 'umask 077; print $$ > \"\(asking)\"; rm -f \"\(new)\"; "
+        + "print \"The words working, background and done on your tabs need a key from iTerm.\"; "
+        + "until [ -s \"\(new)\" ]; do print; print \"Press Return here, then pick Forever in the banner that appears in this window.\"; "
+        + "read -r || break; \"\(it2)\" auth cookie > \"\(new)\" || print \"No key came back.\"; done; "
+        + "[ -s \"\(new)\" ] && mv \"\(new)\" \"\(file)\"; rm -f \"\(new)\" \"\(asking)\"'"
 }
 
 /// Whether Claude's settings run the status hook with the cookie file: without that nothing reads a cookie.
 func settingsUseStatusCookie(_ settings: String) -> Bool { settings.contains("cc-status-auth/cookie.env") }
 
-/// Whether a window that asks for a cookie is still open, by the file it writes: a relaunched app opens no second
-/// one. A window closed without an answer leaves that file, so an old one does not count.
-func statusCookieRequestPending(started: Date?, now: Date = Date()) -> Bool {
-    started.map { now.timeIntervalSince($0) < 600 } ?? false
+/// Whether a window that asks for a cookie is still open, by the process id it writes beside the cookie: a
+/// relaunched app opens no second one. A window closed without an answer leaves the file, but no process.
+func statusCookieRequestPending(_ asking: String?, alive: (pid_t) -> Bool = { kill($0, 0) == 0 }) -> Bool {
+    guard let asking, let pid = pid_t(asking.trimmingCharacters(in: .whitespacesAndNewlines)), pid > 0 else { return false }
+    return alive(pid)
 }
 
 /// Once per iTerm process: when the hook needs the status cookie and there is none, or this iTerm rejects the
@@ -1547,8 +1553,7 @@ func statusCookieRequestPending(started: Date?, now: Date = Date()) -> Bool {
 /// Apple Event.
 func renewStatusCookieIfNeeded(checkedPid: inout pid_t?) {
     guard let pid = runningITermPid(), pid != checkedPid, let it2 = bundledIT2() else { return }
-    let request = try? FileManager.default.attributesOfItem(atPath: statusCookieFile + ".new")
-    guard !statusCookieRequestPending(started: request?[.modificationDate] as? Date) else { return }
+    guard !statusCookieRequestPending(try? String(contentsOfFile: statusCookieFile + ".asking", encoding: .utf8)) else { return }
     checkedPid = pid
     let configDir = ProcessInfo.processInfo.environment["CLAUDE_CONFIG_DIR"] ?? (NSHomeDirectory() as NSString).appendingPathComponent(".claude")
     let settings = (try? String(contentsOfFile: (configDir as NSString).appendingPathComponent("settings.json"), encoding: .utf8)) ?? ""
