@@ -1429,6 +1429,8 @@ func itermTabsProblems() -> [String] {
     if settingsUseStatusCookie("{\"hooks\": {}}") || !settingsUseStatusCookie("f=\\\"$HOME/.config/cc-status-auth/cookie.env\\\"") {
         problems.append("the status hook's need of a cookie was misread")
     }
+    if statusCookieRequestPending(started: nil) || !statusCookieRequestPending(started: Date().addingTimeInterval(-60))
+        || statusCookieRequestPending(started: Date().addingTimeInterval(-3600)) { problems.append("an open cookie request was misread") }
     let request = statusCookieRequestCommand(it2: "/A/it2", file: "/h/c.env")
     if !request.contains("umask 077") || !request.contains("[ -s \"/h/c.env.new\" ] && mv \"/h/c.env.new\" \"/h/c.env\"") {
         problems.append("the cookie request could leave an empty or readable cookie file: \(request)")
@@ -1534,11 +1536,19 @@ func statusCookieRequestCommand(it2: String, file: String) -> String {
 /// Whether Claude's settings run the status hook with the cookie file: without that nothing reads a cookie.
 func settingsUseStatusCookie(_ settings: String) -> Bool { settings.contains("cc-status-auth/cookie.env") }
 
+/// Whether a window that asks for a cookie is still open, by the file it writes: a relaunched app opens no second
+/// one. A window closed without an answer leaves that file, so an old one does not count.
+func statusCookieRequestPending(started: Date?, now: Date = Date()) -> Bool {
+    started.map { now.timeIntervalSince($0) < 600 } ?? false
+}
+
 /// Once per iTerm process: when the hook needs the status cookie and there is none, or this iTerm rejects the
 /// one there is, opens a window that asks for a new one. The check connects with the cookie, so it sends no
 /// Apple Event.
 func renewStatusCookieIfNeeded(checkedPid: inout pid_t?) {
     guard let pid = runningITermPid(), pid != checkedPid, let it2 = bundledIT2() else { return }
+    let request = try? FileManager.default.attributesOfItem(atPath: statusCookieFile + ".new")
+    guard !statusCookieRequestPending(started: request?[.modificationDate] as? Date) else { return }
     checkedPid = pid
     let configDir = ProcessInfo.processInfo.environment["CLAUDE_CONFIG_DIR"] ?? (NSHomeDirectory() as NSString).appendingPathComponent(".claude")
     let settings = (try? String(contentsOfFile: (configDir as NSString).appendingPathComponent("settings.json"), encoding: .utf8)) ?? ""
