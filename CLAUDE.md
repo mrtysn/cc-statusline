@@ -49,6 +49,7 @@ app that lists every live session (`src/main.swift`). `README.md` describes both
   to `highlights` (caption-relative ranges), as the ssh warning and the Cache tags do.
 - The request for iTerm's status cookie opens as a tab of the hotkey window titled "Press Return here (tab words)"
   (`statusCookieRequestScript`). Its script is compiled and its command tried with a stand-in for `it2`, but the tab has not
-  been seen opening in a real iTerm (2026-12-30): it does so when a restarted iTerm rejects the saved cookie. Then check that the
+  been seen opening in a real iTerm (2026-12-30): it does so when a restarted iTerm rejects the saved cookie. Never
+  restart iTerm for this: wait until the owner has. Then check that the
   tab appears, that the tab in use stays selected, and that `~/Library/Logs/cc-sessions.log` says `status cookie: request: exit 0
   out=tab`; remove this line once seen. `it2 auth cookie` run in any terminal asks at once, for two minutes.
