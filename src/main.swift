@@ -1233,6 +1233,35 @@ struct Mark: Equatable {
     var color: NSColor { hex.map { TagColour(name: "", hex: $0).color } ?? Palette.dim }
 }
 
+/// What a session works on, as a hook of its repo wrote it: a name, and the task and colour when it gave them.
+/// The files are <config>/session-labels/<session id>.json; the status line script reads the same ones.
+struct SessionLabel: Codable, Equatable {
+    var name: String
+    var hex: String?
+    var task: String?
+
+    static let folder = (selfTest ? selfTestRoot.appendingPathComponent("config") : xdgDir("CLAUDE_CONFIG_DIR", fallback: ".claude"))
+        .appendingPathComponent("session-labels")
+
+    /// The name and the task, each a mark of its own, so the list can be narrowed to either.
+    var marks: [Mark] {
+        let colour = hex.map { $0.replacingOccurrences(of: "#", with: "").uppercased() }
+            .flatMap { $0.count == 6 && UInt32($0, radix: 16) != nil ? $0 : nil }
+        return [name, task ?? ""].filter { !$0.isEmpty }.map { Mark(name: $0, hex: colour) }
+    }
+
+    /// Every label by session id. A file that is not a label is passed over.
+    static func readAll() -> [String: SessionLabel] {
+        let files = (try? fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
+        return files.reduce(into: [:]) { found, file in
+            guard file.pathExtension == "json", let data = try? Data(contentsOf: file),
+                let label = try? JSONDecoder().decode(SessionLabel.self, from: data), !label.name.isEmpty
+            else { return }
+            found[file.deletingPathExtension().lastPathComponent] = label
+        }
+    }
+}
+
 /// What the list is narrowed to: one colour of dot, or one tag by name.
 enum TagFilter: Equatable {
     case dot(String)
@@ -1244,6 +1273,8 @@ enum TagFilter: Equatable {
 final class TagStore {
     private(set) var file = TagFile()
     private let url = supportDir.appendingPathComponent("tags.json")
+    /// What each session works on, read anew with every refresh.
+    var labels: [String: SessionLabel] = [:]
 
     init() {
         if let data = try? Data(contentsOf: url), let f = try? JSONDecoder().decode(TagFile.self, from: data) {
@@ -1338,7 +1369,7 @@ final class TagStore {
         return String(format: "%02X%02X%02X", part(c.redComponent), part(c.greenComponent), part(c.blueComponent))
     }
 
-    /// Its dots and tags: the preset dots and named tags set by hand, then its
+    /// Its dots and tags: what it works on, the preset dots and named tags set by hand, then its
     /// repo's tags, each of those with a colour also a dot. A colour shows as
     /// one dot however many marks share it.
     func marks(_ sessionId: String?, _ projectDir: String?) -> (dots: [Mark], tags: [Mark]) {
@@ -1346,6 +1377,10 @@ final class TagStore {
         let names = Set(sessionId.map(manualTags) ?? [])
         var dots = TagColour.all.filter { manualHexes.contains($0.hex) }.map { Mark(name: $0.name, hex: $0.hex) }
         var tags = file.tags.filter { names.contains($0.name) }.map { Mark(name: $0.name, hex: $0.hex) }
+        if let work = sessionId.flatMap({ labels[$0] })?.marks, let first = work.first {
+            tags = work + tags
+            if first.hex != nil { dots.insert(first, at: 0) }
+        }
         if let repo = repo(for: projectDir) {
             for name in repo.tags {
                 let hex = repo.colors[name]
@@ -8209,7 +8244,7 @@ final class SessionsWindow: NSWindowController, NSTableViewDataSource, NSTableVi
     /// that has since been deleted falls back to all.
     private func drawFilterPopup() {
         if case .tag(let name)? = tagFilter, !tagStore.tags.contains(where: { $0.name == name }),
-            !tagStore.repoTags.contains(name)
+            !tagStore.repoTags.contains(name), !shownLabels.contains(where: { $0.name == name })
         {
             tagFilter = nil
         }
@@ -8231,8 +8266,15 @@ final class SessionsWindow: NSWindowController, NSTableViewDataSource, NSTableVi
             filterChoices.append(nil)
             for tag in tagStore.tags { add(tag.name, tagDot(tag.color), .tag(tag.name)) }
         }
-        // local-repos-list's tags, each with its colour when it has one.
+        // What the sessions in the list work on.
         let own = Set(tagStore.tags.map(\.name))
+        let work = shownLabels.filter { !own.contains($0.name) }
+        if !work.isEmpty {
+            menu.addItem(.separator())
+            filterChoices.append(nil)
+            for mark in work { add(mark.name, tagDot(mark.color), .tag(mark.name)) }
+        }
+        // local-repos-list's tags, each with its colour when it has one.
         let repoTags = tagStore.repoTags.filter { !own.contains($0) }
         if !repoTags.isEmpty {
             menu.addItem(.separator())
@@ -8243,6 +8285,13 @@ final class SessionsWindow: NSWindowController, NSTableViewDataSource, NSTableVi
             }
         }
         filterPopup.selectItem(at: filterChoices.firstIndex { $0 == tagFilter && $0 != nil } ?? 0)
+    }
+
+    /// The names of what the listed sessions work on, each once, in order.
+    private var shownLabels: [Mark] {
+        let marks = allRows.compactMap { $0.session.summary.session_id.flatMap { tagStore.labels[$0] }?.marks.first }
+        var seen = Set<String>()
+        return marks.filter { seen.insert($0.name).inserted }.sorted { $0.name < $1.name }
     }
 
     @objc private func filterChanged() {
@@ -8577,6 +8626,18 @@ final class SessionsWindow: NSWindowController, NSTableViewDataSource, NSTableVi
         choose(nil)
         if rows.count != total { problems.append("All sessions shows \(rows.count), want \(total)") }
 
+        // What a session works on: its name and task are tags, the name is in the filter, and its dot comes first.
+        tagStore.labels = [first: SessionLabel(name: "Doors", hex: "b096ec", task: "ABC-1")]
+        tagsChanged()
+        let work = tagStore.marks(first, nil)
+        if work.tags.map(\.name) != ["Doors", "ABC-1"] || work.dots.map(\.hex) != ["B096EC"] { problems.append("a session's label shows as \(work)") }
+        choose(.tag("Doors"))
+        if rows.count != 1 { problems.append("the filter on what a session works on keeps \(rows.count) sessions, want 1") }
+        tagStore.labels = [:]
+        tagsChanged()
+        choose(nil)
+        if rows.count != total { problems.append("a label that is gone still narrows the list to \(rows.count)") }
+
         // Search: words anywhere in the row, column:word in one column, -word for rows without it.
         let parsed = SessionSearch("Model:fable -doing:\"unit runs\" nope:x -")
         let wantTerms = [
@@ -8778,13 +8839,16 @@ final class SessionsWindow: NSWindowController, NSTableViewDataSource, NSTableVi
             }
             let cost = self.selfCost.load()
             let footprint = self.selfCost.footprint()
-            DispatchQueue.main.async { self.apply(snapshot, loads: loads, reused: reused, cost: cost, footprint: footprint) }
+            let labels = SessionLabel.readAll()
+            DispatchQueue.main.async {
+                self.apply(snapshot, loads: loads, reused: reused, cost: cost, footprint: footprint, labels: labels)
+            }
         }
     }
 
     private func apply(
         _ snapshot: Snapshot?, loads: [pid_t: ProcessSampler.Reading], reused: Set<String>,
-        cost: (redraws: Double, app: Double)?, footprint: UInt64
+        cost: (redraws: Double, app: Double)?, footprint: UInt64, labels: [String: SessionLabel] = [:]
     ) {
         guard let snapshot = snapshot else {
             statusLabel.stringValue = "cc-statusline not reachable — see \(logURL.path)"
@@ -8813,6 +8877,11 @@ final class SessionsWindow: NSWindowController, NSTableViewDataSource, NSTableVi
         if finishedSearchText.count > past.count {
             let kept = Set(past.compactMap(\.summary.session_id))
             finishedSearchText = finishedSearchText.filter { kept.contains($0.key) }
+        }
+        if labels != tagStore.labels {
+            tagStore.labels = labels
+            finishedSearchText = [:]
+            drawFilterPopup()
         }
         rows = allRows.filter(passes)
         // A tick goes with its session when it ends.

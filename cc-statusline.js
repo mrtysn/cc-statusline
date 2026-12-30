@@ -39,6 +39,10 @@ const APP_SUPPORT_DIR = join(homedir(), 'Library', 'Application Support', 'Agent
 // of the most specific folder over its launch directory, which the app copies
 // into repos.
 const TAGS_FILE = join(APP_SUPPORT_DIR, 'tags.json');
+// What a session works on, for tools that sort sessions into work: one file per
+// session, <id>.json, { name, hex, task, light }. Written by a hook of the repo
+// the session runs in; `name` alone is required.
+const LABEL_DIR = join(process.env.CLAUDE_CONFIG_DIR || join(homedir(), '.claude'), 'session-labels');
 // The app's preset dots, in its order: TagColour.all in src/main.swift.
 const PRESET_DOTS = ['E06C75', 'D19A66', 'E5C07B', '98C379', '61AFEF', 'C678DD', '7D828F'];
 const USAGE_FILE = join(CACHE_DIR, 'usage.json');
@@ -363,19 +367,34 @@ function maybeRefreshApiCredit() {
   refreshApiCredit().catch((err) => logError(`api-credit: ${err.message}`));
 }
 
+// The session's label, or null: no file, or one without a name.
+function readLabel(sessionId) {
+  if (!/^[\w-]+$/.test(sessionId || '')) return null;
+  try {
+    const { name, hex, task } = JSON.parse(readFileSync(join(LABEL_DIR, `${sessionId}.json`), 'utf8'));
+    const text = (v) => (typeof v === 'string' ? v.replace(/[\x00-\x1f\x7f]/g, ' ').trim().slice(0, 40) : '');
+    if (!text(name)) return null;
+    return { name: text(name), task: text(task) || null, hex: /^#?[0-9a-fA-F]{6}$/.test(hex) ? hex.replace(/^#/, '').toUpperCase() : null };
+  } catch {
+    return null;
+  }
+}
+
 // This session's dots and tags from the app's tags.json, read on every redraw
 // like sounds.json. Missing file, unknown session or malformed entries: none.
 // A single value per session is the format from before a session had several.
 // Dots are the preset ones set by hand, then the colours of the repo's tags,
-// one dot per colour; tags keep their colour, or none (hex null).
+// one dot per colour; tags keep their colour, or none (hex null). A session
+// with a label shows that in place of its repo's tags.
 function readTag(sessionId, projectDir) {
   const isHex = (v) => typeof v === 'string' && /^#?[0-9a-fA-F]{6}$/.test(v);
   const bare = (v) => v.replace(/^#/, '').toUpperCase();
   const list = (v) => (Array.isArray(v) ? v : v == null ? [] : [v]);
+  const label = readLabel(sessionId);
   try {
     const file = JSON.parse(readFileSync(TAGS_FILE, 'utf8'));
     const dir = typeof projectDir === 'string' ? projectDir.replace(/\/+$/, '') || '/' : null;
-    const repo = dir
+    const repo = dir && !label
       ? list(file?.repos)
           .filter((r) => typeof r?.path === 'string' && (dir === r.path || dir.startsWith(r.path + '/')))
           .sort((x, y) => y.path.length - x.path.length)[0]
@@ -392,9 +411,9 @@ function readTag(sessionId, projectDir) {
       tags.push({ name, hex });
       if (hex && !dots.includes(hex)) dots.push(hex);
     }
-    return dots.length || tags.length ? { dots, tags } : null;
+    return dots.length || tags.length || label ? { dots, tags, label } : null;
   } catch {
-    return null;
+    return label ? { dots: [], tags: [], label } : null;
   }
 }
 
@@ -1218,7 +1237,7 @@ function recordSessionEnd(event) {
     const entry = JSON.parse(readFileSync(file, 'utf8'));
     entry.ended = { reason: event.reason || null, at: Date.now() };
     // A tab that outlives the session must not keep its last figures.
-    setTabVariables(entry.tty, { ccWhere: '', ccState: '', ccStateHtml: '' });
+    setTabVariables(entry.tty, { ccWhere: '', ccWhereHtml: '', ccState: '', ccStateHtml: '' });
     const tmp = `${file}.${process.pid}.tmp`;
     writeFileSync(tmp, JSON.stringify(entry));
     renameSync(tmp, file);

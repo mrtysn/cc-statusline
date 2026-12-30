@@ -31,8 +31,32 @@ const widthOf = (s) => s.replace(/<[^>]*>/g, '');
 const a = tabLines({ input: { model: { display_name: 'Opus' }, prompt_cache: { caching_observed: true, warm: true, expires_at: Date.now() / 1000 + 3000 } } });
 const b = tabLines({ input: { model: { display_name: 'Opus' }, prompt_cache: { caching_observed: true, warm: false } } });
 assert.ok(/[\u2000-\u200a]{3}$/.test(widthOf(a.ccStateHtml)) && /[\u2000-\u200a]{3}$/.test(widthOf(b.ccStateHtml)), 'cache column is padded to a fixed width');
+const { render } = require(process.argv[2] + '/lib/render.js');
+const label = { name: 'Doors & <Co>', task: 'ABC-1', hex: 'B096EC' };
+const on = tabLines({ cwd: '/h/dev/web', home: '/h', peer: 'web-76e', tag: { label } });
+assert.strictEqual(on.ccWhere, 'Doors & <Co> ABC-1 · web-76e', 'what it works on takes the folder\'s place');
+assert.strictEqual(on.ccWhereHtml, '<font color="#B096EC">Doors &amp; &lt;Co&gt; ABC-1</font> · web-76e');
+assert.strictEqual(tabLines({ cwd: '/h/dev/web', home: '/h', peer: 'A title', tag: { label: { name: 'Doors' } } }).ccWhereHtml, 'Doors · web', 'no session name: the folder stays');
+assert.strictEqual(full.ccWhereHtml, 'notebook · notebook-76e');
+const row = render({ cwd: '/h', peer: 'web-76e', tag: { dots: [], tags: [], label } }).split('\n')[1].replace(/\x1b\[[0-9;]*m/g, '');
+assert.ok(/● Doors & <Co> ABC-1 .*web-76e/.test(row), row);
 console.log('tab lines ok');
 JS
+
+# What a session works on comes from its label file, in place of its repo's tags.
+labels=$(mktemp -d)
+trap 'rm -rf -- "$labels"' EXIT
+mkdir -p "$labels/session-labels" "$labels/home/Library/Application Support/Agent Bar Hopping"
+print '{"repos":[{"path":"/w","tags":["mine"],"colors":{}}]}' > "$labels/home/Library/Application Support/Agent Bar Hopping/tags.json"
+print '{"name":"Doors","hex":"#b096ec","task":"ABC-1"}' > "$labels/session-labels/s-on.json"
+print '{"task":"ABC-1"}' > "$labels/session-labels/s-bad.json"
+drawn() {
+  print -r -- "{\"session_id\":\"$1\",\"cwd\":\"/w\",\"workspace\":{\"project_dir\":\"/w\"}}" |
+    HOME="$labels/home" CLAUDE_CONFIG_DIR="$labels" CC_STATUSLINE_CACHE_DIR="$labels/cache" CC_STATUSLINE_TABS=0 CC_STATUSLINE_COLUMNS=200 node "$repo/cc-statusline.js"
+}
+[[ $(drawn s-on) == *Doors\ ABC-1* && $(drawn s-on) != *mine* ]] || { print -u2 "a labelled session does not show its label alone"; exit 1 }
+[[ $(drawn s-bad) == *mine* && $(drawn s-bad) != *ABC-1* ]] || { print -u2 "a label without a name is not passed over"; exit 1 }
+print 'session label ok'
 
 # A redraw of a background session writes to the tab that shows it, not to its own hidden terminal. Two real
 # terminals (`script`) stand in for them, and a made-up config folder and home for Claude Code's.
