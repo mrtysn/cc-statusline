@@ -1426,6 +1426,9 @@ func itermTabsProblems() -> [String] {
     // The status cookie: the file's two values are read, and a new cookie replaces the file only when one came back.
     if statusCookieEnvironment("ITERM2_COOKIE=abc ITERM2_KEY=def\n") != ["ITERM2_COOKIE": "abc", "ITERM2_KEY": "def"]
         || statusCookieEnvironment("") != nil { problems.append("the status cookie file was misread") }
+    if settingsUseStatusCookie("{\"hooks\": {}}") || !settingsUseStatusCookie("f=\\\"$HOME/.config/cc-status-auth/cookie.env\\\"") {
+        problems.append("the status hook's need of a cookie was misread")
+    }
     let request = statusCookieRequestCommand(it2: "/A/it2", file: "/h/c.env")
     if !request.contains("umask 077") || !request.contains("[ -s \"/h/c.env.new\" ] && mv \"/h/c.env.new\" \"/h/c.env\"") {
         problems.append("the cookie request could leave an empty or readable cookie file: \(request)")
@@ -1528,14 +1531,23 @@ func statusCookieRequestCommand(it2: String, file: String) -> String {
         + "\"\(it2)\" auth cookie > \"\(new)\" && [ -s \"\(new)\" ] && mv \"\(new)\" \"\(file)\"; rm -f \"\(new)\"'"
 }
 
-/// Once per iTerm process: when the status cookie exists but this iTerm rejects it, opens a window
-/// that asks for a new one. The check connects with the cookie, so it sends no Apple Event.
+/// Whether Claude's settings run the status hook with the cookie file: without that nothing reads a cookie.
+func settingsUseStatusCookie(_ settings: String) -> Bool { settings.contains("cc-status-auth/cookie.env") }
+
+/// Once per iTerm process: when the hook needs the status cookie and there is none, or this iTerm rejects the
+/// one there is, opens a window that asks for a new one. The check connects with the cookie, so it sends no
+/// Apple Event.
 func renewStatusCookieIfNeeded(checkedPid: inout pid_t?) {
-    guard FileManager.default.fileExists(atPath: statusCookieFile), let pid = runningITermPid(), pid != checkedPid,
-          let it2 = bundledIT2() else { return }
+    guard let pid = runningITermPid(), pid != checkedPid, let it2 = bundledIT2() else { return }
     checkedPid = pid
+    let configDir = ProcessInfo.processInfo.environment["CLAUDE_CONFIG_DIR"] ?? (NSHomeDirectory() as NSString).appendingPathComponent(".claude")
+    let settings = (try? String(contentsOfFile: (configDir as NSString).appendingPathComponent("settings.json"), encoding: .utf8)) ?? ""
+    guard settingsUseStatusCookie(settings) else { return }
     guard let text = try? String(contentsOfFile: statusCookieFile, encoding: .utf8),
-          let cookie = statusCookieEnvironment(text) else { return }
+          let cookie = statusCookieEnvironment(text) else {
+        log("status cookie: none for iTerm \(pid); asking for one")
+        return requestStatusCookie(it2: it2)
+    }
     let task = Process()
     task.executableURL = URL(fileURLWithPath: it2)
     task.arguments = ["session", "list"]
@@ -1548,6 +1560,12 @@ func renewStatusCookieIfNeeded(checkedPid: inout pid_t?) {
     task.waitUntilExit()
     guard task.terminationStatus != 0, message.contains("Authentication failed") else { return }
     log("status cookie: iTerm \(pid) rejects it; asking for a new one")
+    requestStatusCookie(it2: it2)
+}
+
+private func requestStatusCookie(it2: String) {
+    try? FileManager.default.createDirectory(atPath: (statusCookieFile as NSString).deletingLastPathComponent,
+                                             withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
     let command = statusCookieRequestCommand(it2: it2, file: statusCookieFile)
         .replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
     _ = runScript("tell application id \"\(itermBundleId)\" to create window with default profile command \"\(command)\"",
