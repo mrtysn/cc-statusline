@@ -1435,6 +1435,12 @@ func itermTabsProblems() -> [String] {
     if !request.contains("umask 077") || !request.contains("[ -s \"/h/c.env.new\" ] && mv \"/h/c.env.new\" \"/h/c.env\"") {
         problems.append("the cookie request could leave an empty or readable cookie file: \(request)")
     }
+    // Compiled, not run: a reserved word used as a name would otherwise show only when the key is next needed.
+    if NSWorkspace.shared.urlForApplication(withBundleIdentifier: itermBundleId) != nil {
+        var fault: NSDictionary?
+        let script = NSAppleScript(source: statusCookieRequestScript(it2: "/A/it2", file: "/h/c.env", profileClause: "profile \"P\""))
+        if script?.compileAndReturnError(&fault) != true { problems.append("the cookie request's script does not compile: \(fault ?? [:])") }
+    }
     let busy = tabHangUp(" 1 /usr/bin/login\n 2 -zsh\n 3 vim\n")
     if busy.login != nil || busy.others != ["vim"] { problems.append("a tab running vim would be hung up: \(busy)") }
     return problems
@@ -1525,15 +1531,18 @@ func statusCookieEnvironment(_ text: String) -> [String: String]? {
     return env["ITERM2_COOKIE"] == nil ? nil : env
 }
 
-/// The command of the window that asks iTerm for a new cookie: the owner picks a duration in iTerm's
-/// banner, and the cookie replaces the file only when one came back. The window closes with it.
-/// `it2` asks by Apple event, which macOS ends unanswered after 120 seconds, so the window asks only on the
+/// The title of the tab that asks for a new cookie: the owner finds it among the others by this.
+let statusCookieTabName = "Press Return here (tab words)"
+
+/// The command of the tab that asks iTerm for a new cookie: the owner picks a duration in iTerm's
+/// banner, and the cookie replaces the file only when one came back. The tab closes with it.
+/// `it2` asks by Apple event, which macOS ends unanswered after 120 seconds, so the tab asks only on the
 /// owner's Return and offers it again when no cookie came back: it never closes on its own without one.
 func statusCookieRequestCommand(it2: String, file: String) -> String {
     let new = file + ".new", asking = file + ".asking"
     return "/bin/zsh -c 'umask 077; print $$ > \"\(asking)\"; rm -f \"\(new)\"; "
         + "print \"The words working, background and done on your tabs need a key from iTerm.\"; "
-        + "until [ -s \"\(new)\" ]; do print; print \"Press Return here, then pick Forever in the banner that appears in this window.\"; "
+        + "until [ -s \"\(new)\" ]; do print; print \"Press Return here, then pick Forever in the banner that appears above.\"; "
         + "read -r || break; \"\(it2)\" auth cookie > \"\(new)\" || print \"No key came back.\"; done; "
         + "[ -s \"\(new)\" ] && mv \"\(new)\" \"\(file)\"; rm -f \"\(new)\" \"\(asking)\"'"
 }
@@ -1578,12 +1587,34 @@ func renewStatusCookieIfNeeded(checkedPid: inout pid_t?) {
     requestStatusCookie(it2: it2)
 }
 
+/// The AppleScript that opens the request as a tab of the hotkey window, which floats over every other window and
+/// would cover a window of its own. The tab the owner is on stays selected, so nothing they type lands in the new one.
+func statusCookieRequestScript(it2: String, file: String, profileClause: String) -> String {
+    let command = appleScriptString(statusCookieRequestCommand(it2: it2, file: file))
+    return """
+        tell application id "\(itermBundleId)"
+          repeat with w in windows
+            if is hotkey window of w then
+              set shownTab to current tab of w
+              tell w to set askingTab to (create tab with \(profileClause) command \(command))
+              try
+                tell current session of askingTab to set name to "\(statusCookieTabName)"
+              end try
+              tell shownTab to select
+              return "tab"
+            end if
+          end repeat
+          create window with default profile command \(command)
+          return "window"
+        end tell
+        """
+}
+
 private func requestStatusCookie(it2: String) {
     try? FileManager.default.createDirectory(atPath: (statusCookieFile as NSString).deletingLastPathComponent,
                                              withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-    let command = statusCookieRequestCommand(it2: it2, file: statusCookieFile)
-        .replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
-    _ = runScript("tell application id \"\(itermBundleId)\" to create window with default profile command \"\(command)\"",
+    _ = runScript(statusCookieRequestScript(it2: it2, file: statusCookieFile,
+                                            profileClause: itermProfileClause(hotkeyProfileName, itermProfileNames())),
                   label: "status cookie: request")
 }
 
